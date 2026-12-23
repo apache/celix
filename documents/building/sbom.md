@@ -115,3 +115,35 @@ Applications may intentionally choose newer or different dependencies instead.
 In that case, generate and retain a lockfile and SBOM for that application
 configuration rather than treating the Celix safe-default files as evidence for
 a graph they do not describe.
+
+## Release artifacts
+
+For an official Apache Celix release (`celix-X.Y.Z`), the generated CycloneDX
+1.6 SBOM (`sbom/sbom-cyclonedx-1.6.json`) from the `celix-conan-safe-defaults`
+workflow artifact for the release commit (or generated locally with the exact
+command above) is signed and published alongside the source archive:
+
+1. Copy the SBOM to `celix-X.Y.Z.cdx.json`.
+2. Generate its SHA-512 checksum and detached ASCII GPG signature:
+
+```bash
+gpg --print-md SHA512 celix-X.Y.Z.cdx.json > celix-X.Y.Z.cdx.json.sha512
+gpg --armor --output celix-X.Y.Z.cdx.json.asc --detach-sig celix-X.Y.Z.cdx.json
+```
+
+3. Stage `celix-X.Y.Z.cdx.json`, `celix-X.Y.Z.cdx.json.sha512`, and
+   `celix-X.Y.Z.cdx.json.asc` with `celix-X.Y.Z.tar.gz*` under
+   `https://dist.apache.org/repos/dist/dev/celix/celix-X.Y.Z/` for the release
+   vote so the existing `svn move` promotes them together to
+   `https://dist.apache.org/repos/dist/release/celix/celix-X.Y.Z/`.
+4. Optionally attach the signed SBOM files to the GitHub release as well.
+
+Voters and users can verify the SBOM using the project `KEYS` file:
+
+```bash
+gpg --verify celix-X.Y.Z.cdx.json.asc celix-X.Y.Z.cdx.json
+gpg --print-md SHA512 celix-X.Y.Z.cdx.json
+```
+
+See the [Apache Celix Releasing Process](https://celix.apache.org/contributing/releasing.html)
+for the complete release checklist.
