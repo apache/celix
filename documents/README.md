@@ -82,6 +82,7 @@ bundles contains binaries depending on the stdlibc++ library.
 * Building
   * [Building and Installing Apache Celix](building/README.md)
   * [Building and Developing Apache Celix with CLion](building/dev_celix_with_clion.md)
+  * [Software Bill of Materials](building/sbom.md)
 * C Patterns
   * [Apache Celix C Patterns](c_patterns.md)
 * Framework 
