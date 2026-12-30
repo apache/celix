@@ -62,7 +62,7 @@ CELIX_UTILS_EXPORT void celix_logUtils_logToStdout(
         const char *logName,
         celix_log_level_e level,
         const char *format,
-        ...) __attribute__((format(printf,3,4)));
+        ...) __attribute__((format(printf,3,4), nonnull(3)));
 
 /**
  * Log a detailed message to stdout/stderr using the provided logName and log level.
@@ -81,7 +81,7 @@ CELIX_UTILS_EXPORT void celix_logUtils_logToStdoutDetails(
         const char* function,
         int line,
         const char *format,
-        ...) __attribute__((format(printf,6,7)));
+        ...) __attribute__((format(printf,6,7), nonnull(6)));
 
 
 /**
@@ -93,7 +93,7 @@ CELIX_UTILS_EXPORT void celix_logUtils_vLogToStdout(
         const char *logName,
         celix_log_level_e level,
         const char *format,
-        va_list formatArgs) __attribute__((format(printf,3,0)));
+        va_list formatArgs) __attribute__((format(printf,3,0), nonnull(3)));
 
 /**
  * Log - a detailed - messages to stdout/stderr using the provided logName and log level.
@@ -112,7 +112,7 @@ CELIX_UTILS_EXPORT void celix_logUtils_vLogToStdoutDetails(
         const char* function,
         int line,
         const char *format,
-        va_list formatArgs) __attribute__((format(printf,6,0)));
+        va_list formatArgs) __attribute__((format(printf,6,0), nonnull(6)));
 
 /**
  * Print a backtrace to the provided output stream.

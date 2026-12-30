@@ -280,7 +280,7 @@ TEST_F(LogBundleTestSuite, LogServiceControl) {
     celix_bundleContext_stopTracker(ctx.get(), trkId3);
 }
 
-static void logSinkFunction(void *handle, celix_log_level_e level, long logServiceId, const char* logServiceName, const char*, const char*, int, const char *format, va_list formatArgs) {
+static __attribute__((nonnull(8))) void logSinkFunction(void *handle, celix_log_level_e level, long logServiceId, const char* logServiceName, const char*, const char*, int, const char *format, va_list formatArgs) {
     auto *count = static_cast<std::atomic<size_t>*>(handle);
     count->fetch_add(1);
 
@@ -290,10 +290,8 @@ static void logSinkFunction(void *handle, celix_log_level_e level, long logServi
         EXPECT_STREQ("test::Log1", logServiceName);
     }
 
-    if (format) {
-        vfprintf(stdout, format, formatArgs);
-        fprintf(stdout, "\n");
-    }
+    vfprintf(stdout, format, formatArgs);
+    fprintf(stdout, "\n");
 }
 
 TEST_F(LogBundleTestSuite, LogServiceAndSink) {

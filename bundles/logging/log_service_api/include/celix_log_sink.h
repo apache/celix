@@ -50,7 +50,8 @@ typedef struct celix_log_sink {
      * @param format            The log message in a format string (i.e. a printf format)
      * @param formatArgs        va_list of the variable format arg
      */
-    void (*sinkLog)(void *handle, celix_log_level_e level, long logServiceId, const char* logServiceName, const char* file, const char* function, int line, const char *format, va_list formatArgs);
+    void (*sinkLog)(void *handle, celix_log_level_e level, long logServiceId, const char* logServiceName, const char* file, const char* function, int line, const char *format, va_list formatArgs)
+        __attribute__((format(printf, 8, 0), nonnull(8)));
 } celix_log_sink_t;
 
 #ifdef __cplusplus

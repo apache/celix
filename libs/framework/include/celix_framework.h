@@ -324,7 +324,10 @@ CELIX_FRAMEWORK_EXPORT celix_array_list_t* celix_framework_listInstalledBundles(
  * A log function can be injected to change how the Celix framework logs.
  * Can be reset by setting the log function to NULL.
  */
-CELIX_FRAMEWORK_EXPORT void celix_framework_setLogCallback(celix_framework_t* fw, void* logHandle, void (*logFunction)(void* handle, celix_log_level_e level, const char* file, const char *function, int line, const char *format, va_list formatArgs));
+CELIX_FRAMEWORK_EXPORT void celix_framework_setLogCallback(
+        celix_framework_t* fw,
+        void* logHandle,
+        void (*logFunction)(void* handle, celix_log_level_e level, const char* file, const char *function, int line, const char *format, va_list formatArgs) __attribute__((format(printf, 6, 0))));
 
 /**
  * @brief Wait until the framework event queue is empty.

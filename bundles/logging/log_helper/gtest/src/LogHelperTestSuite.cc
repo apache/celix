@@ -42,6 +42,13 @@ public:
     std::shared_ptr<celix::BundleContext> ctx{};
 };
 
+static __attribute__((nonnull(6))) void logServiceVlogDetails(void *handle, celix_log_level_e /*level*/, const char* /*file*/, const char* /*function*/, int /*line*/, const char *format, va_list formatArgs) {
+    auto* c = static_cast<std::atomic<size_t>*>(handle);
+    c->fetch_add(1);
+    vfprintf(stderr, format, formatArgs);
+    fprintf(stderr, "\n");
+}
+
 
 
 TEST_F(LogHelperTestSuite, LogToStdOut) {
@@ -66,14 +73,7 @@ TEST_F(LogHelperTestSuite, LogToLogSvc) {
     std::atomic<size_t> logCount{0};
     celix_log_service_t logSvc;
     logSvc.handle = (void*)&logCount;
-    logSvc.vlogDetails= [](void *handle, celix_log_level_e, const char*, const char*, int, const char *format, va_list formatArgs) {
-        auto* c = static_cast<std::atomic<size_t>*>(handle);
-        c->fetch_add(1);
-        if (format) {
-            vfprintf(stderr, format, formatArgs);
-            fprintf(stderr, "\n");
-        }
-    };
+    logSvc.vlogDetails = logServiceVlogDetails;
 
     auto* props = celix_properties_create();
     celix_properties_set(props, CELIX_LOG_SERVICE_PROPERTY_NAME, "test::Log");
