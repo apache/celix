@@ -20,14 +20,21 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "celix_shell_constants.h"
 #include "celix_bundle_context.h"
 #include "celix_dependency_manager.h"
 #include "celix_dm_component.h"
+#include "celix_dm_shell_plantuml.h"
+#include "celix_shell_constants.h"
 #include "std_commands.h"
 
-static void parseCommandLine(const char*line, celix_array_list_t **requestedBundleIds, bool *fullInfo, bool *wtf, FILE *err) {
+static void parseCommandLine(const char* line,
+                             celix_array_list_t** requestedBundleIds,
+                             bool* fullInfo,
+                             bool* plantUmlInfo,
+                             bool* wtf,
+                             FILE* err) {
     *fullInfo = false;
+    *plantUmlInfo = false;
     *wtf = false;
     char *str = strdup(line);
     // skip first argument since this is the command
@@ -40,7 +47,9 @@ static void parseCommandLine(const char*line, celix_array_list_t **requestedBund
             *wtf = true;
         } else if (tok[0] == 'f') { // f or full argument => show full info
             *fullInfo = true;
-        } else if ( (tok[0] >= '0') && (tok[0] <= '9')) { // bundle id
+        } else if (tok[0] == 'u') { // u => print PlantUML component diagram of the DM components
+            *plantUmlInfo = true;
+        } else if ((tok[0] >= '0') && (tok[0] <= '9')) { // bundle id
             long id = strtol(tok, NULL, 10);
             celix_arrayList_addLong(*requestedBundleIds, id);
         } else {
@@ -59,8 +68,9 @@ bool dmListCommand_execute(void* handle, const char* line, FILE *out, FILE *err)
 
     celix_array_list_t *bundleIds = NULL;
     bool fullInfo = false;
+    bool plantUmlInfo = false;
     bool wtf = false;
-    parseCommandLine(line, &bundleIds, &fullInfo, &wtf, err);
+    parseCommandLine(line, &bundleIds, &fullInfo, &plantUmlInfo, &wtf, err);
 
     if (wtf) {
         //only print dm that are not active
@@ -78,10 +88,12 @@ bool dmListCommand_execute(void* handle, const char* line, FILE *out, FILE *err)
                 }
             }
         }
-        celix_dependencyManager_destroyInfos(mng, infos);
+        celix_arrayList_destroy(infos);
         if (allActive) {
             fprintf(out, "No problem all %i dependency manager components are active\n", nrOfComponents);
         }
+    } else if (plantUmlInfo) {
+        celix_dmShellPlantUml_print(out, mng);
     } else if (celix_arrayList_size(bundleIds) == 0) {
         celix_dependencyManager_printInfo(mng, fullInfo, useColors, out);
     } else {

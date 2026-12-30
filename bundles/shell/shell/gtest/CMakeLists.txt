@@ -25,6 +25,13 @@ target_link_libraries(test_shell PRIVATE Celix::framework Celix::shell_api GTest
 celix_target_bundle_set_definition(test_shell NAME TEST_BUNDLES Celix::shell celix_shell_empty_resource_test_bundle)
 target_compile_options(test_shell PRIVATE -Wno-deprecated-declarations)
 
+find_program(CELIX_TEST_PLANTUML_EXECUTABLE plantuml)
+if (CELIX_TEST_PLANTUML_EXECUTABLE)
+    target_compile_definitions(test_shell PRIVATE
+            CELIX_TEST_PLANTUML_EXECUTABLE="${CELIX_TEST_PLANTUML_EXECUTABLE}"
+            CELIX_TEST_PLANTUML_TEST_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+endif ()
+
 add_test(NAME test_shell COMMAND test_shell)
 setup_target_for_coverage(test_shell SCAN_DIR ..)
 
@@ -35,6 +42,11 @@ if (CELIX_CXX14)
     target_link_libraries(test_cxx_shell PRIVATE Celix::framework Celix::shell_api GTest::gtest GTest::gtest_main)
     celix_target_bundle_set_definition(test_cxx_shell NAME TEST_BUNDLES Celix::ShellCxx celix_shell_empty_resource_test_bundle)
     target_compile_definitions(test_cxx_shell PRIVATE -DCXX_SHELL)
+    if (CELIX_TEST_PLANTUML_EXECUTABLE)
+        target_compile_definitions(test_cxx_shell PRIVATE
+                CELIX_TEST_PLANTUML_EXECUTABLE="${CELIX_TEST_PLANTUML_EXECUTABLE}"
+                CELIX_TEST_PLANTUML_TEST_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+    endif ()
 
     add_test(NAME test_cxx_shell COMMAND test_cxx_shell)
     setup_target_for_coverage(test_cxx_shell SCAN_DIR ..)

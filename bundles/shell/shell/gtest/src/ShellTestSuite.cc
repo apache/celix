@@ -23,11 +23,22 @@
 
 #include "celix_bundle_context.h"
 #include "celix_constants.h"
+#include "celix_dependency_manager.h"
+#include "celix_dm_component.h"
+#include "celix_dm_service_dependency.h"
 #include "celix_framework_factory.h"
 #include "celix_framework_utils.h"
 #include "celix_shell.h"
 #include "celix_shell_command.h"
 #include "celix_stdlib_cleanup.h"
+
+#ifdef CELIX_TEST_PLANTUML_EXECUTABLE
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+#include <sys/wait.h>
+#endif
 
 class ShellTestSuite : public ::testing::Test {
 public:
@@ -113,6 +124,158 @@ static void callCommand(std::shared_ptr<celix_bundle_context_t>& ctx, const char
     data.barrier.get_future().wait();
 }
 
+struct ShellCommandResult {
+    bool called{false};
+    std::string output;
+};
+
+static ShellCommandResult
+executeShellCommand(std::shared_ptr<celix_bundle_context_t>& ctx, const char* commandName, const char* cmdLine) {
+    struct CallbackData {
+        const char* cmdLine;
+        ShellCommandResult* result;
+    };
+    ShellCommandResult result{};
+    CallbackData data{cmdLine, &result};
+    std::string filter = std::string{"(command.name="} + commandName + ")";
+    celix_service_use_options_t opts{};
+    opts.filter.serviceName = CELIX_SHELL_COMMAND_SERVICE_NAME;
+    opts.filter.filter = filter.c_str();
+    opts.waitTimeoutInSeconds = 1.0;
+    opts.callbackHandle = &data;
+    opts.use = [](void* handle, void* svc) {
+        auto* d = static_cast<CallbackData*>(handle);
+        auto* command = static_cast<celix_shell_command_t*>(svc);
+        if (command == nullptr) {
+            return;
+        }
+        char* buf = nullptr;
+        size_t len = 0;
+        FILE* sout = open_memstream(&buf, &len);
+        command->executeCommand(command->handle, d->cmdLine, sout, sout);
+        fclose(sout);
+        if (buf != nullptr) {
+            d->result->output.assign(buf, len);
+            free(buf);
+        }
+        d->result->called = true;
+    };
+    celix_bundleContext_useServiceWithOptions(ctx.get(), &opts);
+    return result;
+}
+
+static void addTestDmComponents(celix_bundle_context_t* ctx) {
+    auto* mng = celix_bundleContext_getDependencyManager(ctx);
+    static char dummyService = 0;
+
+    auto* provider = celix_dmComponent_create(ctx, "test_provider");
+    ASSERT_TRUE(provider != nullptr);
+    ASSERT_EQ(CELIX_SUCCESS,
+              celix_dmComponent_addInterface(provider, "test_interface", nullptr, &dummyService, nullptr));
+    ASSERT_EQ(CELIX_SUCCESS, celix_dependencyManager_add(mng, provider));
+
+    auto* consumer = celix_dmComponent_create(ctx, "test_consumer");
+    ASSERT_TRUE(consumer != nullptr);
+    auto* requiredAvailableDep = celix_dmServiceDependency_create();
+    ASSERT_TRUE(requiredAvailableDep != nullptr);
+    ASSERT_EQ(CELIX_SUCCESS,
+              celix_dmServiceDependency_setService(requiredAvailableDep, "test_interface", nullptr, nullptr));
+    ASSERT_EQ(CELIX_SUCCESS, celix_dmServiceDependency_setMinimalCardinality(requiredAvailableDep, 1));
+    ASSERT_EQ(CELIX_SUCCESS, celix_dmComponent_addServiceDependency(consumer, requiredAvailableDep));
+    ASSERT_EQ(CELIX_SUCCESS, celix_dependencyManager_add(mng, consumer));
+
+    auto* optionalConsumer = celix_dmComponent_create(ctx, "test_optional_consumer");
+    ASSERT_TRUE(optionalConsumer != nullptr);
+    auto* optionalAvailableDep = celix_dmServiceDependency_create();
+    ASSERT_TRUE(optionalAvailableDep != nullptr);
+    ASSERT_EQ(CELIX_SUCCESS,
+              celix_dmServiceDependency_setService(optionalAvailableDep, "test_interface", nullptr, nullptr));
+    ASSERT_EQ(CELIX_SUCCESS, celix_dmComponent_addServiceDependency(optionalConsumer, optionalAvailableDep));
+    ASSERT_EQ(CELIX_SUCCESS, celix_dependencyManager_add(mng, optionalConsumer));
+
+    auto* missingRequired = celix_dmComponent_create(ctx, "test_missing_required");
+    ASSERT_TRUE(missingRequired != nullptr);
+    auto* requiredUnavailableDep = celix_dmServiceDependency_create();
+    ASSERT_TRUE(requiredUnavailableDep != nullptr);
+    ASSERT_EQ(CELIX_SUCCESS,
+              celix_dmServiceDependency_setService(requiredUnavailableDep, "test_missing_service", nullptr, nullptr));
+    ASSERT_EQ(CELIX_SUCCESS, celix_dmServiceDependency_setMinimalCardinality(requiredUnavailableDep, 1));
+    ASSERT_EQ(CELIX_SUCCESS, celix_dmComponent_addServiceDependency(missingRequired, requiredUnavailableDep));
+    ASSERT_EQ(CELIX_SUCCESS, celix_dependencyManager_add(mng, missingRequired));
+
+    auto* missingOptional = celix_dmComponent_create(ctx, "test_missing_optional");
+    ASSERT_TRUE(missingOptional != nullptr);
+    auto* optionalUnavailableDep = celix_dmServiceDependency_create();
+    ASSERT_TRUE(optionalUnavailableDep != nullptr);
+    ASSERT_EQ(CELIX_SUCCESS,
+              celix_dmServiceDependency_setService(
+                  optionalUnavailableDep, "test_missing_optional_service", nullptr, nullptr));
+    ASSERT_EQ(CELIX_SUCCESS, celix_dmComponent_addServiceDependency(missingOptional, optionalUnavailableDep));
+    ASSERT_EQ(CELIX_SUCCESS, celix_dependencyManager_add(mng, missingOptional));
+
+    celix_dependencyManager_wait(mng);
+}
+
+TEST_F(ShellTestSuite, dmCommandTest) {
+    addTestDmComponents(ctx.get());
+
+    auto result = executeShellCommand(ctx, "celix::dm", "dm u");
+    ASSERT_TRUE(result.called);
+    const std::string& out = result.output;
+    EXPECT_NE(std::string::npos, out.find("@startuml\n"));
+    EXPECT_NE(std::string::npos, out.find("@enduml\n"));
+    EXPECT_NE(std::string::npos, out.find("class test_provider\n"));
+    EXPECT_NE(std::string::npos, out.find("class test_consumer\n"));
+    EXPECT_NE(std::string::npos, out.find("class test_optional_consumer\n"));
+    EXPECT_NE(std::string::npos, out.find("class test_missing_required\n"));
+    EXPECT_NE(std::string::npos, out.find("class test_missing_optional\n"));
+    EXPECT_NE(std::string::npos, out.find("interface test_interface\n"));
+    EXPECT_NE(std::string::npos, out.find("interface test_missing_service\n"));
+    EXPECT_NE(std::string::npos, out.find("interface test_missing_optional_service\n"));
+    EXPECT_NE(std::string::npos, out.find("test_provider --|> test_interface\n"));
+    EXPECT_NE(std::string::npos, out.find("test_consumer *--> test_interface\n"));
+    EXPECT_NE(std::string::npos, out.find("test_optional_consumer --> test_interface\n"));
+    EXPECT_NE(std::string::npos, out.find("test_missing_required *..> test_missing_service\n"));
+    EXPECT_NE(std::string::npos, out.find("test_missing_optional ..> test_missing_optional_service\n"));
+}
+
+#ifdef CELIX_TEST_PLANTUML_EXECUTABLE
+TEST_F(ShellTestSuite, dmPlantUmlRenderingTest) {
+    addTestDmComponents(ctx.get());
+
+    auto result = executeShellCommand(ctx, "celix::dm", "dm u");
+    ASSERT_TRUE(result.called);
+
+    std::string dir = CELIX_TEST_PLANTUML_TEST_DIR;
+    std::string pumlFile = dir + "/dm.puml";
+    std::string svgFile = dir + "/dm.svg";
+    std::remove(svgFile.c_str());
+    {
+        std::ofstream out{pumlFile};
+        out << result.output;
+    }
+
+    std::string cmd = std::string{"\""} + CELIX_TEST_PLANTUML_EXECUTABLE + "\" -tsvg \"" + pumlFile + "\"";
+    int rc = std::system(cmd.c_str());
+    EXPECT_NE(-1, rc);
+    if (rc != -1 && WIFEXITED(rc)) {
+        EXPECT_EQ(0, WEXITSTATUS(rc));
+    }
+
+    std::ifstream svg{svgFile};
+    std::stringstream content;
+    content << svg.rdbuf();
+    std::string svgContent = content.str();
+    EXPECT_NE(std::string::npos, svgContent.find("<svg"));
+    EXPECT_NE(std::string::npos, svgContent.find("test_provider"));
+    EXPECT_EQ(std::string::npos, svgContent.find("Cannot find Graphviz"));
+    EXPECT_EQ(std::string::npos, svgContent.find("Syntax Error"));
+
+    std::remove(pumlFile.c_str());
+    std::remove(svgFile.c_str());
+}
+#endif
+
 TEST_F(ShellTestSuite, testAllCommandsAreCallable) {
     callCommand(ctx, "non-existing", false);
     callCommand(ctx, "install a-bundle-loc.zip", true);
@@ -125,6 +288,10 @@ TEST_F(ShellTestSuite, testAllCommandsAreCallable) {
     callCommand(ctx, "lb -l", true);
     callCommand(ctx, "query", true);
     callCommand(ctx, "q -v", true);
+    callCommand(ctx, "dm", true);
+    callCommand(ctx, "dm full", true);
+    callCommand(ctx, "dm wtf", true);
+    callCommand(ctx, "dm u", true);
     callCommand(ctx, "stop not-a-number", false);
     callCommand(ctx, "stop", false); // incorrect number of arguments
     callCommand(ctx, "start not-a-number", false);

@@ -43,6 +43,7 @@ if (SHELL)
             src/unload_command.c
             src/help_command.c
             src/dm_shell_list_command.c
+            src/celix_dm_shell_plantuml.c
             src/query_command.c
             src/quit_command.c
             src/std_commands.c
@@ -52,7 +53,7 @@ if (SHELL)
 
     add_celix_bundle(shell
             SYMBOLIC_NAME "apache_celix_c_shell"
-            VERSION "2.1.0"
+            VERSION "2.2.0"
             NAME "Apache Celix C Shell"
             FILENAME celix_shell
             GROUP "Celix/Shell"
@@ -71,7 +72,7 @@ if (SHELL)
     if (CELIX_CXX14)
         add_celix_bundle(ShellCxx
                 SYMBOLIC_NAME "Apache_Celix_CxxShell"
-                VERSION "2.1.0"
+                VERSION "2.2.0"
                 NAME "Apache Celix CXX Shell"
                 FILENAME celix_ShellCxx
                 GROUP "Celix/Shell"

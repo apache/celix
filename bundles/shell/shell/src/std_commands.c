@@ -98,13 +98,14 @@ celix_std_commands_t* celix_stdCommands_create(celix_bundle_context_t* ctx) {
                     .description = "display available commands or detail info if a command argument is provided",
                     .usage = "help [<command>]"
             };
-    commands->std_commands[7] =
-            (struct celix_shell_command_register_entry) {
-                    .exec = dmListCommand_execute,
-                    .name = "celix::dm",
-                    .description = "Gives an overview of the component managed by a dependency manager.",
-                    .usage = "dm [wtf] [f|full] [<Bundle ID> [<Bundle ID> [...]]]"
-            };
+    commands->std_commands[7] = (struct celix_shell_command_register_entry){
+        .exec = dmListCommand_execute,
+        .name = "celix::dm",
+        .description = "Gives an overview of the components managed by a dependency manager."
+                       "\nIf the wtf option is provided, only inactive components are shown."
+                       "\nIf the f or full option is provided, detailed component information is shown."
+                       "\nIf the u option is provided, a PlantUML component diagram is shown.",
+        .usage = "dm [wtf] [f|full] [u] [<Bundle ID> [<Bundle ID> [...]]]"};
     commands->std_commands[8] =
             (struct celix_shell_command_register_entry) {
                     .exec = queryCommand_execute,

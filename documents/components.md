@@ -708,3 +708,5 @@ Examples of supported `dm` command lines are:
 - `dm` - Same as `celix::dm` (as long as there is no colliding other `dm` commands).
 - `dm full` - Show a detailed overview of all components in the Celix framework. This also shows the provided
   services and service dependencies of each component.
+- `dm u` - Show a PlantUML component diagram of all components, their provided services and service dependencies.
+  Available service dependencies are shown as solid arrows, unavailable dependencies as dashed arrows. Required dependencies are marked with a `*`.
