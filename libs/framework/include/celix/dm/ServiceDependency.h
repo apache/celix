@@ -31,7 +31,7 @@
 #include <cstring>
 #include <chrono>
 
-#include "dm_service_dependency.h"
+#include "celix_dm_service_dependency.h"
 #include "celix_constants.h"
 #include "celix_properties.h"
 #include "celix/Utils.h"
@@ -159,11 +159,14 @@ namespace celix { namespace dm {
         CServiceDependency<T,I>& setFilter(const std::string &filter);
 
         /**
-         * Specify if the service dependency is required. Default is false
+         * Specify the minimum number of services the service dependency requires before being counted as available.
+         *
+         * The minimal cardinality also affects whether a service is required. By default, the minimal cardinality is 0,
+         * implying that a service is not required.
          *
          * @return the C service dependency reference for chaining (fluent API)
          */
-        CServiceDependency<T,I>& setRequired(bool req);
+        CServiceDependency<T,I>& setMinimalCardinality(size_t minimalCardinality);
 
         /**
          * Specify if the update strategy to use
@@ -219,12 +222,6 @@ namespace celix { namespace dm {
                 std::function<void(const I* service, Properties&& properties)> add,
                 std::function<void(const I* service, Properties&& properties)> remove
         );
-
-        /**
-         * Specify if the service dependency should add a service.lang filter part if it is not already present
-         * For C service dependencies 'service.lang=C' will be added.
-         */
-        CServiceDependency<T,I>& setAddLanguageFilter(bool addLang);
 
         /**
          * "Build" the service dependency.
@@ -409,11 +406,14 @@ namespace celix { namespace dm {
                 std::function<void(const std::shared_ptr<I>& service)> remove);
 
         /**
-         * Specify if the service dependency is required. Default is false
+         * Specify the minimum number of services the service dependency requires before being counted as available.
+         *
+         * The minimal cardinality also affects whether a service is required. By default, the minimal cardinality is 0,
+         * implying that a service is not required.
          *
          * @return the service dependency reference for chaining (fluent API)
          */
-        ServiceDependency<T,I>& setRequired(bool req);
+        ServiceDependency<T,I>& setMinimalCardinality(size_t minimalCardinality);
 
         /**
          * Specify if the update strategy to use
@@ -421,16 +421,6 @@ namespace celix { namespace dm {
          * @return the service dependency reference for chaining (fluent API)
          */
         ServiceDependency<T,I>& setStrategy(DependencyUpdateStrategy strategy);
-
-        /**
-         * Specify if the service dependency should add a service.lang filter part if it is not already present
-         * For C++ service dependencies 'service.lang=C++' will be added.
-         * Should be called before
-         *
-         * @return the service dependency reference for chaining (fluent API)
-         */
-        ServiceDependency<T,I>& setAddLanguageFilter(bool addLang);
-
 
         /**
          * "Build" the service dependency.

@@ -16,7 +16,6 @@
 # under the License.
 
 include_directories(
-        SYSTEM PRIVATE ${CppUTest_INCLUDE_DIR}
         ${PROJECT_SOURCE_DIR}/framework/public/include
         ${PROJECT_SOURCE_DIR}/utils/public/include
 )
@@ -27,8 +26,10 @@ add_celix_bundle(topology_manager_test_bundle
         tst_activator.c   
 )
 celix_bundle_files(topology_manager_test_bundle
-    org.apache.celix.test.MyBundle.avpr
+    org.apache.celix.test.MyBundle.descriptor
     DESTINATION .
 )
 
-target_link_libraries(topology_manager_test_bundle PRIVATE ${CppUTest_LIBRARY} Celix::deprecated_rsa_spi calculator_api)
+target_link_libraries(topology_manager_test_bundle PRIVATE Celix::c_rsa_spi calculator_api)
+celix_deprecated_utils_headers(topology_manager_test_bundle)
+celix_deprecated_framework_headers(topology_manager_test_bundle)

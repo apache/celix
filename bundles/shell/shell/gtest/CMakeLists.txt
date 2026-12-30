@@ -19,26 +19,35 @@ add_executable(test_shell
         src/ShellTestSuite.cc
 )
 
+add_celix_bundle(celix_shell_empty_resource_test_bundle NO_ACTIVATOR VERSION 0.0.0)
+
 target_link_libraries(test_shell PRIVATE Celix::framework Celix::shell_api GTest::gtest GTest::gtest_main)
-add_dependencies(test_shell shell_bundle)
-target_compile_definitions(test_shell PRIVATE -DSHELL_BUNDLE_LOCATION=\"$<TARGET_PROPERTY:shell,BUNDLE_FILE>\")
+celix_target_bundle_set_definition(test_shell NAME TEST_BUNDLES Celix::shell celix_shell_empty_resource_test_bundle)
 target_compile_options(test_shell PRIVATE -Wno-deprecated-declarations)
-if (CELIX_INSTALL_DEPRECATED_API)
-    target_compile_definitions(test_shell PRIVATE CELIX_INSTALL_DEPRECATED_API)
+
+find_program(CELIX_TEST_PLANTUML_EXECUTABLE plantuml)
+if (CELIX_TEST_PLANTUML_EXECUTABLE)
+    target_compile_definitions(test_shell PRIVATE
+            CELIX_TEST_PLANTUML_EXECUTABLE="${CELIX_TEST_PLANTUML_EXECUTABLE}"
+            CELIX_TEST_PLANTUML_TEST_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 endif ()
 
 add_test(NAME test_shell COMMAND test_shell)
 setup_target_for_coverage(test_shell SCAN_DIR ..)
 
 
-add_executable(test_cxx_shell
-        src/ShellTestSuite.cc
-)
+if (CELIX_CXX14)
+    add_executable(test_cxx_shell src/ShellTestSuite.cc)
 
-target_link_libraries(test_cxx_shell PRIVATE Celix::framework Celix::shell_api GTest::gtest GTest::gtest_main)
-add_dependencies(test_cxx_shell ShellCxx_bundle)
-target_compile_definitions(test_cxx_shell PRIVATE -DSHELL_BUNDLE_LOCATION=\"$<TARGET_PROPERTY:ShellCxx,BUNDLE_FILE>\")
-target_compile_definitions(test_cxx_shell PRIVATE -DCXX_SHELL)
+    target_link_libraries(test_cxx_shell PRIVATE Celix::framework Celix::shell_api GTest::gtest GTest::gtest_main)
+    celix_target_bundle_set_definition(test_cxx_shell NAME TEST_BUNDLES Celix::ShellCxx celix_shell_empty_resource_test_bundle)
+    target_compile_definitions(test_cxx_shell PRIVATE -DCXX_SHELL)
+    if (CELIX_TEST_PLANTUML_EXECUTABLE)
+        target_compile_definitions(test_cxx_shell PRIVATE
+                CELIX_TEST_PLANTUML_EXECUTABLE="${CELIX_TEST_PLANTUML_EXECUTABLE}"
+                CELIX_TEST_PLANTUML_TEST_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+    endif ()
 
-add_test(NAME test_cxx_shell COMMAND test_cxx_shell)
-setup_target_for_coverage(test_cxx_shell SCAN_DIR ..)
+    add_test(NAME test_cxx_shell COMMAND test_cxx_shell)
+    setup_target_for_coverage(test_cxx_shell SCAN_DIR ..)
+endif()

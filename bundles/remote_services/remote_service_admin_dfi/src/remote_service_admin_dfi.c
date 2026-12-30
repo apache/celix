@@ -24,14 +24,19 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <ifaddrs.h>
+#include <stdint.h>
 #include <string.h>
 #include <uuid/uuid.h>
 #include <curl/curl.h>
 #include <limits.h>
+#include <net/if.h>
 
 #include <jansson.h>
 #include "json_serializer.h"
-#include "utils.h"
+#include "celix_utils.h"
+#include "celix_threads.h"
+#include "celix_ref.h"
+#include "hash_map.h"
 
 #include "import_registration_dfi.h"
 #include "export_registration_dfi.h"
@@ -44,6 +49,8 @@
 
 #include "remote_service_admin_dfi_constants.h"
 #include "celix_bundle_context.h"
+#include "celix_string_hash_map.h"
+#include "celix_stdlib_cleanup.h"
 
 // defines how often the webserver is restarted (with an increased port number)
 #define MAX_NUMBER_OF_RESTARTS 5
@@ -68,6 +75,12 @@
  */
 #define CELIX_RSA_USE_STOP_EXPORT_THREAD true
 
+
+typedef struct celix_imported_endpoint_url_ref {
+    struct celix_ref ref;//It must be first
+    char url[0];
+}celix_imported_endpoint_url_ref_t;
+
 struct remote_service_admin {
     celix_bundle_context_t *context;
     celix_log_helper_t *loghelper;
@@ -83,14 +96,19 @@ struct remote_service_admin {
     celix_thread_t stopExportsThread;
 
     celix_thread_mutex_t importedServicesLock;
-    array_list_pt importedServices;
+    celix_array_list_t* importedServices;
+    celix_string_hash_map_t* importedEndpointUrls;//key: endpointId, value: celix_imported_endpoint_url_ref_t*
 
     char *port;
     char *ip;
+    char *discoveryInterface;
+    bool dynamicIpSupport;
 
     struct mg_context *ctx;
 
     FILE *logFile;
+
+    size_t maxRequestSize;
 
     bool curlShareEnabled;
     void *curlShare;
@@ -111,8 +129,8 @@ struct celix_get_data_reply {
     size_t size;
 };
 
-#define OSGI_RSA_REMOTE_PROXY_FACTORY   "remote_proxy_factory"
-#define OSGI_RSA_REMOTE_PROXY_TIMEOUT   "remote_proxy_timeout"
+#define CELIX_RSA_REMOTE_PROXY_FACTORY   "remote_proxy_factory"
+#define CELIX_RSA_REMOTE_PROXY_TIMEOUT   "remote_proxy_timeout"
 
 static const char *data_response_headers =
         "HTTP/1.1 200 OK\r\n"
@@ -125,13 +143,14 @@ static const char *no_content_response_headers =
 
 static const unsigned int DEFAULT_TIMEOUT = 0;
 
+
 static int remoteServiceAdmin_callback(struct mg_connection *conn);
 static celix_status_t remoteServiceAdmin_createEndpointDescription(remote_service_admin_t *admin, service_reference_pt reference, celix_properties_t *props, char *interface, endpoint_description_t **description);
-static celix_status_t remoteServiceAdmin_send(void *handle, endpoint_description_t *endpointDescription, char *request, celix_properties_t *metadata, char **reply, int* replyStatus);
+static celix_status_t remoteServiceAdmin_send(void *handle, endpoint_description_t *endpointDescription, char *request, celix_properties_t *metadata, char **reply);
 static celix_status_t remoteServiceAdmin_getIpAddress(char* interface, char** ip);
+static char* remoteServiceAdmin_getIFNameForIP(const char *ip);
 static size_t remoteServiceAdmin_readCallback(void *ptr, size_t size, size_t nmemb, void *userp);
 static size_t remoteServiceAdmin_write(void *contents, size_t size, size_t nmemb, void *userp);
-static void remoteServiceAdmin_log(remote_service_admin_t *admin, int level, const char *file, int line, const char *msg, ...);
 static void remoteServiceAdmin_setupStopExportsThread(remote_service_admin_t* admin);
 static void remoteServiceAdmin_teardownStopExportsThread(remote_service_admin_t* admin);
 
@@ -186,23 +205,27 @@ celix_status_t remoteServiceAdmin_create(celix_bundle_context_t *context, remote
     } else {
         (*admin)->context = context;
         (*admin)->exportedServices = hashMap_create(NULL, NULL, NULL, NULL);
-         arrayList_create(&(*admin)->importedServices);
+        (*admin)->importedServices = celix_arrayList_create();
 
          celixThreadRwlock_create(&(*admin)->exportedServicesLock, NULL);
          celixThreadMutex_create(&(*admin)->importedServicesLock, NULL);
 
+        (*admin)->importedEndpointUrls = celix_stringHashMap_create();//Ignore ENOMEM for now and deal with it on other PRs in the future
+
         (*admin)->loghelper = celix_logHelper_create(context, "celix_rsa_admin");
-        dynCommon_logSetup((void *)remoteServiceAdmin_log, *admin, 1);
-        dynType_logSetup((void *)remoteServiceAdmin_log, *admin, 1);
-        dynFunction_logSetup((void *)remoteServiceAdmin_log, *admin, 1);
-        dynInterface_logSetup((void *)remoteServiceAdmin_log, *admin, 1);
-        jsonSerializer_logSetup((void *)remoteServiceAdmin_log, *admin, 1);
-        jsonRpc_logSetup((void *)remoteServiceAdmin_log, *admin, 1);
 
         long port = celix_bundleContext_getPropertyAsLong(context, RSA_PORT_KEY, RSA_PORT_DEFAULT);
         const char *ip = celix_bundleContext_getProperty(context, RSA_IP_KEY, RSA_IP_DEFAULT);
         const char *interface = celix_bundleContext_getProperty(context, RSA_INTERFACE_KEY, NULL);
         (*admin)->curlShareEnabled = celix_bundleContext_getPropertyAsBool(context, RSA_DFI_USE_CURL_SHARE_HANDLE, RSA_DFI_USE_CURL_SHARE_HANDLE_DEFAULT);
+
+        long maxRequestSizeKb = celix_bundleContext_getPropertyAsLong(context, CELIX_RSA_DFI_MAX_REQUEST_SIZE_IN_KB, CELIX_RSA_DFI_MAX_REQUEST_SIZE_IN_KB_DEFAULT);
+        if (maxRequestSizeKb <= 0 || (uint64_t)maxRequestSizeKb > SIZE_MAX / 1024) {
+            maxRequestSizeKb = CELIX_RSA_DFI_MAX_REQUEST_SIZE_IN_KB_DEFAULT;
+        }
+        (*admin)->maxRequestSize = (size_t)maxRequestSizeKb * 1024;
+
+        (*admin)->dynamicIpSupport = celix_bundleContext_getPropertyAsBool(context, CELIX_RSA_DFI_DYNAMIC_IP_SUPPORT, CELIX_RSA_DFI_DYNAMIC_IP_SUPPORT_DEFAULT);
 
         char *detectedIp = NULL;
         if ((interface != NULL) && (remoteServiceAdmin_getIpAddress((char*)interface, &detectedIp) != CELIX_SUCCESS)) {
@@ -210,6 +233,9 @@ celix_status_t remoteServiceAdmin_create(celix_bundle_context_t *context, remote
         }
         if (detectedIp != NULL) {
             ip = detectedIp;
+            (*admin)->discoveryInterface = celix_utils_strdup(interface);
+        } else {
+            (*admin)->discoveryInterface = remoteServiceAdmin_getIFNameForIP(ip);
         }
 
         if (ip != NULL) {
@@ -256,22 +282,31 @@ celix_status_t remoteServiceAdmin_create(celix_bundle_context_t *context, remote
         snprintf(newPort, 10, "%li", port);
 
         unsigned int port_counter = 0;
+        bool bindToAllInterfaces = celix_bundleContext_getPropertyAsBool(context, CELIX_RSA_BIND_ON_ALL_INTERFACES, CELIX_RSA_BIND_ON_ALL_INTERFACES_DEFAULT);
         do {
+            char *listeningPorts = NULL;
+            if (bindToAllInterfaces || (*admin)->dynamicIpSupport) {
+                asprintf(&listeningPorts,"0.0.0.0:%s", newPort);
+            } else {
+                asprintf(&listeningPorts,"%s:%s", (*admin)->ip, newPort);
+            }
 
-            const char *options[] = { "listening_ports", newPort, "num_threads", "5", NULL};
+            const char *options[] = { "listening_ports", listeningPorts, "num_threads", "5", NULL};
 
             (*admin)->ctx = mg_start(&callbacks, (*admin), options);
 
             if ((*admin)->ctx != NULL) {
-                celix_logHelper_log((*admin)->loghelper, CELIX_LOG_LEVEL_INFO, "RSA: Start webserver: %s", newPort);
+                celix_logHelper_log((*admin)->loghelper, CELIX_LOG_LEVEL_INFO, "RSA: Start webserver: %s", listeningPorts);
                 (*admin)->port = strdup(newPort);
 
             } else {
                 celix_logHelper_log((*admin)->loghelper, CELIX_LOG_LEVEL_ERROR, "Error while starting rsa server on port %s - retrying on port %li...", newPort, port + port_counter);
                 snprintf(newPort, 10,  "%li", port + port_counter++);
             }
-        } while (((*admin)->ctx == NULL) && (port_counter < MAX_NUMBER_OF_RESTARTS));
 
+            free(listeningPorts);
+
+        } while (((*admin)->ctx == NULL) && (port_counter < MAX_NUMBER_OF_RESTARTS));
     }
 
     bool logCalls = celix_bundleContext_getPropertyAsBool(context, RSA_LOG_CALLS_KEY, RSA_LOG_CALLS_DEFAULT);
@@ -299,13 +334,20 @@ celix_status_t remoteServiceAdmin_destroy(remote_service_admin_t **admin) {
     if ( (*admin)->logFile != NULL && (*admin)->logFile != stdout) {
         fclose((*admin)->logFile);
     }
-
+    free((*admin)->discoveryInterface);
     free((*admin)->ip);
     free((*admin)->port);
     curl_share_cleanup((*admin)->curlShare);
     pthread_mutex_destroy(&(*admin)->curlMutexConnect);
     pthread_mutex_destroy(&(*admin)->curlMutexCookie);
     pthread_mutex_destroy(&(*admin)->curlMutexDns);
+    CELIX_STRING_HASH_MAP_ITERATE((*admin)->importedEndpointUrls, iter) {
+        celix_imported_endpoint_url_ref_t* urlRef = iter.value.ptrValue;
+        celix_ref_put(&urlRef->ref, (void*)free);
+    }
+    celix_stringHashMap_destroy((*admin)->importedEndpointUrls);
+    celixThreadRwlock_destroy(&(*admin)->exportedServicesLock);
+    celixThreadMutex_destroy(&(*admin)->importedServicesLock);
     free(*admin);
 
     *admin = NULL;
@@ -380,13 +422,13 @@ celix_status_t remoteServiceAdmin_stop(remote_service_admin_t *admin) {
 
     hash_map_iterator_pt iter = hashMapIterator_create(admin->exportedServices);
     while (hashMapIterator_hasNext(iter)) {
-        array_list_pt exports = hashMapIterator_nextValue(iter);
+        celix_array_list_t *exports = hashMapIterator_nextValue(iter);
         int i;
-        for (i = 0; i < arrayList_size(exports); i++) {
-            export_registration_t *export = arrayList_get(exports, i);
+        for (i = 0; i < celix_arrayList_size(exports); i++) {
+            export_registration_t *export = celix_arrayList_get(exports, i);
             remoteServiceAdmin_stopExport(admin, export);
         }
-        arrayList_destroy(exports);
+        celix_arrayList_destroy(exports);
     }
     hashMapIterator_destroy(iter);
     celixThreadRwlock_unlock(&admin->exportedServicesLock);
@@ -395,9 +437,9 @@ celix_status_t remoteServiceAdmin_stop(remote_service_admin_t *admin) {
 
     celixThreadMutex_lock(&admin->importedServicesLock);
     int i;
-    int size = arrayList_size(admin->importedServices);
+    int size = celix_arrayList_size(admin->importedServices);
     for (i = 0; i < size ; i += 1) {
-        import_registration_t *import = arrayList_get(admin->importedServices, i);
+        import_registration_t *import = celix_arrayList_get(admin->importedServices, i);
         if (import != NULL) {
             importRegistration_destroy(import);
         }
@@ -411,7 +453,7 @@ celix_status_t remoteServiceAdmin_stop(remote_service_admin_t *admin) {
     }
 
     hashMap_destroy(admin->exportedServices, false, false);
-    arrayList_destroy(admin->importedServices);
+    celix_arrayList_destroy(admin->importedServices);
 
     celix_logHelper_destroy(admin->loghelper);
 
@@ -431,14 +473,14 @@ static int remoteServiceAdmin_callback(struct mg_connection *conn) {
     celix_properties_t *metadata = NULL;
 
     const struct mg_request_info *request_info = mg_get_request_info(conn);
-    if (request_info->uri != NULL) {
+    if (request_info->request_uri != NULL) {
         remote_service_admin_t *rsa = request_info->user_data;
 
 
-        if (strncmp(request_info->uri, "/service/", 9) == 0 && strcmp("POST", request_info->request_method) == 0) {
+        if (strncmp(request_info->request_uri, "/service/", 9) == 0 && strcmp("POST", request_info->request_method) == 0) {
 
             // uri = /services/myservice/call
-            const char *uri = request_info->uri;
+            const char *uri = request_info->request_uri;
             // rest = myservice/call
 
             const char *rest = uri+9;
@@ -465,10 +507,10 @@ static int remoteServiceAdmin_callback(struct mg_connection *conn) {
             hash_map_iterator_pt iter = hashMapIterator_create(rsa->exportedServices);
             while (hashMapIterator_hasNext(iter)) {
                 hash_map_entry_pt entry = hashMapIterator_nextEntry(iter);
-                array_list_pt exports = hashMapEntry_getValue(entry);
+                celix_array_list_t *exports = hashMapEntry_getValue(entry);
                 int expIt = 0;
-                for (expIt = 0; expIt < arrayList_size(exports); expIt++) {
-                    export_registration_t *check = arrayList_get(exports, expIt);
+                for (expIt = 0; expIt < celix_arrayList_size(exports); expIt++) {
+                    export_registration_t *check = celix_arrayList_get(exports, expIt);
                     export_reference_t * ref = NULL;
                     exportRegistration_getExportReference(check, &ref);
                     endpoint_description_t * checkEndpoint = NULL;
@@ -494,59 +536,88 @@ static int remoteServiceAdmin_callback(struct mg_connection *conn) {
 
 
         if (export != NULL) {
-            uint64_t datalength = request_info->content_length;
-            char* data = malloc(datalength + 1);
-            mg_read(conn, data, datalength);
-            data[datalength] = '\0';
+            int64_t contentLength = request_info->content_length;
+            bool bodyRead = false;
+            char *data = NULL;
 
-            char *response = NULL;
-            int responceLength = 0;
-            int rc = exportRegistration_call(export, data, -1, metadata, &response, &responceLength);
-            if (rc != CELIX_SUCCESS) {
-                RSA_LOG_ERROR(rsa, "Error trying to invoke remove service, got error %i\n", rc);
-            }
-
-            if (rc == CELIX_SUCCESS && response != NULL) {
-                mg_write(conn, data_response_headers, strlen(data_response_headers));
-
-                char *bufLoc = response;
-                size_t bytesLeft = strlen(response);
-                if (bytesLeft > INT_MAX) {
-                    //NOTE arcording to civetweb mg_write, there is a limit on mg_write for INT_MAX.
-                    RSA_LOG_WARNING(rsa, "nr of bytes to send for a remote call is > INT_MAX, this can lead to issues\n");
-                }
-                while (bytesLeft > 0) {
-                    int send = mg_write(conn, bufLoc, strlen(bufLoc));
-                    if (send > 0) {
-                        bytesLeft -= send;
-                        bufLoc += send;
-                    } else {
-                        RSA_LOG_ERROR(rsa, "Error sending response: %s", strerror(errno));
+            if (contentLength < 0 || (uint64_t)contentLength > rsa->maxRequestSize) {
+                RSA_LOG_WARNING(rsa, "Rejecting request with invalid or too large body (content length %lld, max %zu)", (long long)contentLength, rsa->maxRequestSize);
+                mg_send_http_error(conn, 413, "Rejecting request with invalid or too large body (content length %lld)", (long long)contentLength);
+            } else if ((data = malloc((size_t)contentLength + 1)) == NULL) {
+                RSA_LOG_ERROR(rsa, "Error allocating memory for request body of %zu bytes", (size_t)contentLength);
+                mg_send_http_error(conn, 500, "Error allocating memory for request body of %zu bytes", (size_t)contentLength);
+            } else {
+                size_t totalRead = 0;
+                while (totalRead < (size_t)contentLength) {
+                    int nrOfBytesRead = mg_read(conn, data + totalRead, (size_t)contentLength - totalRead);
+                    if (nrOfBytesRead <= 0) {
+                        //no more data could be read before the announced body was fully received
                         break;
                     }
+                    totalRead += (size_t)nrOfBytesRead;
+                }
+                if (totalRead == (size_t)contentLength) {
+                    data[totalRead] = '\0';
+                    bodyRead = true;
+                } else {
+                    RSA_LOG_WARNING(rsa, "Incomplete request body, expected %zu bytes but received %zu", (size_t)contentLength, totalRead);
+                    mg_send_http_error(conn, 400, "Incomplete request body (expected %zu bytes)", (size_t)contentLength);
+                }
+            }
+
+            if (bodyRead) {
+                char *response = NULL;
+                int responceLength = 0;
+                int rc = exportRegistration_call(export, data, -1, &metadata, &response, &responceLength);
+                if (rc != CELIX_SUCCESS) {
+                    RSA_LOG_ERROR(rsa, "Error trying to invoke remove service, got error %i\n", rc);
                 }
 
-                free(response);
-            } else {
-                mg_write(conn, no_content_response_headers, strlen(no_content_response_headers));
+                if (rc == CELIX_SUCCESS && response != NULL) {
+                    mg_write(conn, data_response_headers, strlen(data_response_headers));
+
+                    char *bufLoc = response;
+                    size_t bytesLeft = strlen(response);
+                    if (bytesLeft > INT_MAX) {
+                        //NOTE arcording to civetweb mg_write, there is a limit on mg_write for INT_MAX.
+                        RSA_LOG_WARNING(rsa, "nr of bytes to send for a remote call is > INT_MAX, this can lead to issues\n");
+                    }
+                    while (bytesLeft > 0) {
+                        int send = mg_write(conn, bufLoc, strlen(bufLoc));
+                        if (send > 0) {
+                            bytesLeft -= send;
+                            bufLoc += send;
+                        } else {
+                            RSA_LOG_ERROR(rsa, "Error sending response: %s", strerror(errno));
+                            break;
+                        }
+                    }
+
+                    free(response);
+                } else {
+                    mg_write(conn, no_content_response_headers, strlen(no_content_response_headers));
+                }
             }
             result = 1;
 
             free(data);
             exportRegistration_decreaseUsage(export);
-
-            //TODO free metadata?
         }
+    }
+
+    //free metadata
+    if(metadata != NULL) {
+        celix_properties_destroy(metadata);
     }
 
     return result;
 }
 
-celix_status_t remoteServiceAdmin_exportService(remote_service_admin_t *admin, char *serviceId, celix_properties_t *properties, array_list_pt *registrations) {
+celix_status_t remoteServiceAdmin_exportService(remote_service_admin_t *admin, char *serviceId, celix_properties_t *properties, celix_array_list_t** registrationsOut) {
     celix_status_t status = CELIX_SUCCESS;
 
     bool export = false;
-    const char *exportConfigs = celix_properties_get(properties, OSGI_RSA_SERVICE_EXPORTED_CONFIGS, RSA_DFI_CONFIGURATION_TYPE);
+    const char *exportConfigs = celix_properties_get(properties, CELIX_RSA_SERVICE_EXPORTED_CONFIGS, RSA_DFI_CONFIGURATION_TYPE);
     if (exportConfigs != NULL) {
         // See if the EXPORT_CONFIGS matches this RSA. If so, try to export.
 
@@ -556,7 +627,7 @@ celix_status_t remoteServiceAdmin_exportService(remote_service_admin_t *admin, c
 
         token = strtok_r(ecCopy, delimiter, &savePtr);
         while (token != NULL) {
-            if (strncmp(utils_stringTrim(token), RSA_DFI_CONFIGURATION_TYPE, 1024) == 0) {
+            if (strncmp(celix_utils_trimInPlace(token), RSA_DFI_CONFIGURATION_TYPE, 1024) == 0) {
                 export = true;
                 break;
             }
@@ -569,28 +640,29 @@ celix_status_t remoteServiceAdmin_exportService(remote_service_admin_t *admin, c
         export = true;
     }
 
+    celix_array_list_t *registrations = NULL;
     if (export) {
-        arrayList_create(registrations);
-        array_list_pt references = NULL;
+        registrations = celix_arrayList_create();
+        celix_array_list_t* references = NULL;
         service_reference_pt reference = NULL;
         char filter[256];
 
-        snprintf(filter, 256, "(%s=%s)", (char *) OSGI_FRAMEWORK_SERVICE_ID, serviceId);
+        snprintf(filter, 256, "(%s=%s)", (char *) CELIX_FRAMEWORK_SERVICE_ID, serviceId);
 
         status = bundleContext_getServiceReferences(admin->context, NULL, filter, &references);
 
         celix_logHelper_log(admin->loghelper, CELIX_LOG_LEVEL_DEBUG, "RSA: exportService called for serviceId %s", serviceId);
 
         int i;
-        int size = arrayList_size(references);
+        int size = celix_arrayList_size(references);
         for (i = 0; i < size; i += 1) {
             if (i == 0) {
-                reference = arrayList_get(references, i);
+                reference = celix_arrayList_get(references, i);
             } else {
-                bundleContext_ungetServiceReference(admin->context, arrayList_get(references, i));
+                bundleContext_ungetServiceReference(admin->context, celix_arrayList_get(references, i));
             }
         }
-        arrayList_destroy(references);
+        celix_arrayList_destroy(references);
 
         if (reference == NULL) {
             celix_logHelper_log(admin->loghelper, CELIX_LOG_LEVEL_ERROR, "ERROR: expected a reference for service id %s.",
@@ -601,8 +673,8 @@ celix_status_t remoteServiceAdmin_exportService(remote_service_admin_t *admin, c
         const char *exports = NULL;
         const char *provided = NULL;
         if (status == CELIX_SUCCESS) {
-            serviceReference_getProperty(reference, (char *) OSGI_RSA_SERVICE_EXPORTED_INTERFACES, &exports);
-            serviceReference_getProperty(reference, (char *) OSGI_FRAMEWORK_OBJECTCLASS, &provided);
+            serviceReference_getProperty(reference, (char *) CELIX_RSA_SERVICE_EXPORTED_INTERFACES, &exports);
+            serviceReference_getProperty(reference, (char *) CELIX_FRAMEWORK_SERVICE_NAME, &provided);
 
             if (exports == NULL || provided == NULL || strcmp(exports, provided) != 0) {
                 celix_logHelper_log(admin->loghelper, CELIX_LOG_LEVEL_WARNING, "RSA: No Services to export.");
@@ -623,20 +695,32 @@ celix_status_t remoteServiceAdmin_exportService(remote_service_admin_t *admin, c
             if (status == CELIX_SUCCESS) {
                 status = exportRegistration_start(registration);
                 if (status == CELIX_SUCCESS) {
-                    arrayList_add(*registrations, registration);
+                    celix_arrayList_add(registrations, registration);
                 }
             }
         }
 
 
-        if (status == CELIX_SUCCESS) {
+        if (status == CELIX_SUCCESS && celix_arrayList_size(registrations) > 0) {
             celixThreadRwlock_writeLock(&admin->exportedServicesLock);
-            hashMap_put(admin->exportedServices, reference, *registrations);
+            hashMap_put(admin->exportedServices, reference, registrations);
             celixThreadRwlock_unlock(&admin->exportedServicesLock);
         } else {
-            arrayList_destroy(*registrations);
-            *registrations = NULL;
+            celix_arrayList_destroy(registrations);
+            registrations = NULL;
         }
+    }
+
+    if (status == CELIX_SUCCESS) {
+        //We return a empty list of registrations if Remote Service Admin does not recognize any of the configuration types.
+    	celix_array_list_t *newRegistrations = celix_arrayList_create();
+        if (registrations != NULL) {
+            int regSize = celix_arrayList_size(registrations);
+            for (int i = 0; i < regSize; ++i) {
+                celix_arrayList_add(newRegistrations, celix_arrayList_get(registrations, i));
+            }
+        }
+        *registrationsOut = newRegistrations;
     }
 
     return status;
@@ -655,9 +739,13 @@ celix_status_t remoteServiceAdmin_removeExportedService(remote_service_admin_t *
         celixThreadRwlock_writeLock(&admin->exportedServicesLock);
         exportReference_getExportedService(ref, &servRef);
 
-        array_list_pt exports = (array_list_pt)hashMap_remove(admin->exportedServices, servRef);
-        if(exports!=NULL){
-            arrayList_destroy(exports);
+        celix_array_list_t *exports = (celix_array_list_t *)hashMap_get(admin->exportedServices, servRef);
+        if (exports != NULL) {
+            celix_arrayList_remove(exports, registration);
+            if (celix_arrayList_size(exports) == 0) {
+                hashMap_remove(admin->exportedServices, servRef);
+                celix_arrayList_destroy(exports);
+            }
         }
 
         remoteServiceAdmin_stopExport(admin, registration);
@@ -686,17 +774,14 @@ static celix_status_t remoteServiceAdmin_createEndpointDescription(remote_servic
         const char *value = NULL;
 
         if (serviceReference_getProperty(reference, key, &value) == CELIX_SUCCESS
-            && strcmp(key, (char*) OSGI_RSA_SERVICE_EXPORTED_INTERFACES) != 0
-            && strcmp(key, (char*) OSGI_RSA_SERVICE_EXPORTED_CONFIGS) != 0
-            && strcmp(key, (char*) OSGI_FRAMEWORK_OBJECTCLASS) != 0) {
+            && strcmp(key, (char*) CELIX_RSA_SERVICE_EXPORTED_INTERFACES) != 0
+            && strcmp(key, (char*) CELIX_RSA_SERVICE_EXPORTED_CONFIGS) != 0
+            && strcmp(key, (char*) CELIX_FRAMEWORK_SERVICE_NAME) != 0) {
             celix_properties_set(endpointProperties, key, value);
         }
     }
 
-    hash_map_entry_pt entry = hashMap_getEntry(endpointProperties, (void *) OSGI_FRAMEWORK_SERVICE_ID);
-
-    char* key = hashMapEntry_getKey(entry);
-    char *serviceId = (char *) hashMap_remove(endpointProperties, (void *) OSGI_FRAMEWORK_SERVICE_ID);
+    const char* serviceId = celix_properties_get(endpointProperties, CELIX_FRAMEWORK_SERVICE_ID, "-1");
     const char *uuid = NULL;
 
     char buf[512];
@@ -710,39 +795,39 @@ static celix_status_t remoteServiceAdmin_createEndpointDescription(remote_servic
     char endpoint_uuid[37];
     uuid_unparse_lower(endpoint_uid, endpoint_uuid);
 
-    bundleContext_getProperty(admin->context, OSGI_FRAMEWORK_FRAMEWORK_UUID, &uuid);
-    celix_properties_set(endpointProperties, OSGI_RSA_ENDPOINT_FRAMEWORK_UUID, uuid);
-    celix_properties_set(endpointProperties, OSGI_FRAMEWORK_OBJECTCLASS, interface);
-    celix_properties_set(endpointProperties, OSGI_RSA_ENDPOINT_SERVICE_ID, serviceId);
-    celix_properties_set(endpointProperties, OSGI_RSA_ENDPOINT_ID, endpoint_uuid);
-    celix_properties_set(endpointProperties, OSGI_RSA_SERVICE_IMPORTED, "true");
-    celix_properties_set(endpointProperties, OSGI_RSA_SERVICE_IMPORTED_CONFIGS, (char*) RSA_DFI_CONFIGURATION_TYPE);
+    bundleContext_getProperty(admin->context, CELIX_FRAMEWORK_UUID, &uuid);
+    celix_properties_set(endpointProperties, CELIX_RSA_ENDPOINT_FRAMEWORK_UUID, uuid);
+    celix_properties_set(endpointProperties, CELIX_FRAMEWORK_SERVICE_NAME, interface);
+    celix_properties_set(endpointProperties, CELIX_RSA_ENDPOINT_SERVICE_ID, serviceId);
+    celix_properties_set(endpointProperties, CELIX_RSA_ENDPOINT_ID, endpoint_uuid);
+    celix_properties_set(endpointProperties, CELIX_RSA_SERVICE_IMPORTED, "true");
+    celix_properties_set(endpointProperties, CELIX_RSA_SERVICE_IMPORTED_CONFIGS, RSA_DFI_CONFIGURATION_TYPE);
     celix_properties_set(endpointProperties, RSA_DFI_ENDPOINT_URL, url);
+    if (admin->discoveryInterface != NULL) {
+        celix_properties_set(endpointProperties, CELIX_RSA_EXPORTED_ENDPOINT_EXPOSURE_INTERFACE, admin->discoveryInterface);
+    }
+    if (admin->dynamicIpSupport) {
+        celix_properties_set(endpointProperties, RSA_DFI_ENDPOINT_URL, buf);
+        celix_properties_set(endpointProperties, CELIX_RSA_PORT, admin->port);
+    }
 
     if (props != NULL) {
-        hash_map_iterator_pt propIter = hashMapIterator_create(props);
-        while (hashMapIterator_hasNext(propIter)) {
-            hash_map_entry_pt entry = hashMapIterator_nextEntry(propIter);
-            celix_properties_set(endpointProperties, (char*)hashMapEntry_getKey(entry), (char*)hashMapEntry_getValue(entry));
+        CELIX_PROPERTIES_ITERATE(props, iter) {
+            celix_properties_set(endpointProperties, iter.key, iter.entry.value);
         }
-        hashMapIterator_destroy(propIter);
     }
 
     *endpoint = calloc(1, sizeof(**endpoint));
     if (!*endpoint) {
         status = CELIX_ENOMEM;
     } else {
-        (*endpoint)->id = (char*) celix_properties_get(endpointProperties, (char*) OSGI_RSA_ENDPOINT_ID, NULL);
-        const char *serviceId = NULL;
-        serviceReference_getProperty(reference, (char*) OSGI_FRAMEWORK_SERVICE_ID, &serviceId);
-        (*endpoint)->serviceId = strtoull(serviceId, NULL, 0);
-        (*endpoint)->frameworkUUID = (char*) celix_properties_get(endpointProperties, (char*) OSGI_RSA_ENDPOINT_FRAMEWORK_UUID, NULL);
-        (*endpoint)->service = strndup(interface, 1024*10);
+        (*endpoint)->id = (char*) celix_properties_get(endpointProperties, (char*) CELIX_RSA_ENDPOINT_ID, NULL);
+        (*endpoint)->serviceId = serviceReference_getServiceId(reference);
+        (*endpoint)->frameworkUUID = (char*) celix_properties_get(endpointProperties, (char*) CELIX_RSA_ENDPOINT_FRAMEWORK_UUID, NULL);
+        (*endpoint)->serviceName = strndup(interface, 1024*10);
         (*endpoint)->properties = endpointProperties;
     }
 
-    free(key);
-    free(serviceId);
     free(keys);
 
     return status;
@@ -779,25 +864,48 @@ static celix_status_t remoteServiceAdmin_getIpAddress(char* interface, char** ip
     return status;
 }
 
+static char* remoteServiceAdmin_getIFNameForIP(const char *ip) {
+    struct ifaddrs *ifaddr, *ifa;
+    char host[NI_MAXHOST];
+    char *ifName = NULL;
+    if (ip != NULL && getifaddrs(&ifaddr) != -1)
+    {
+        for (ifa = ifaddr; ifa != NULL; ifa = ifa->ifa_next)
+        {
+            if (ifa->ifa_addr == NULL)
+                continue;
+
+            if ((getnameinfo(ifa->ifa_addr,sizeof(struct sockaddr_in), host, NI_MAXHOST, NULL, 0, NI_NUMERICHOST) == 0)) {
+                if (strcmp(host, ip) == 0) {
+                    ifName = celix_utils_strdup(ifa->ifa_name);
+                    break;
+                }
+            }
+        }
+
+        freeifaddrs(ifaddr);
+    }
+    return ifName;
+}
 
 celix_status_t remoteServiceAdmin_destroyEndpointDescription(endpoint_description_t **description)
 {
     celix_status_t status = CELIX_SUCCESS;
 
     celix_properties_destroy((*description)->properties);
-    free((*description)->service);
+    free((*description)->serviceName);
     free(*description);
 
     return status;
 }
 
 
-celix_status_t remoteServiceAdmin_getExportedServices(remote_service_admin_t *admin, array_list_pt *services) {
+celix_status_t remoteServiceAdmin_getExportedServices(remote_service_admin_t *admin, celix_array_list_t** services) {
     celix_status_t status = CELIX_SUCCESS;
     return status;
 }
 
-celix_status_t remoteServiceAdmin_getImportedEndpoints(remote_service_admin_t *admin, array_list_pt *services) {
+celix_status_t remoteServiceAdmin_getImportedEndpoints(remote_service_admin_t *admin, celix_array_list_t** services) {
     celix_status_t status = CELIX_SUCCESS;
     return status;
 }
@@ -806,7 +914,7 @@ celix_status_t remoteServiceAdmin_importService(remote_service_admin_t *admin, e
     celix_status_t status = CELIX_SUCCESS;
 
     bool importService = false;
-    const char *importConfigs = celix_properties_get(endpointDescription->properties, OSGI_RSA_SERVICE_IMPORTED_CONFIGS, NULL);
+    const char *importConfigs = celix_properties_get(endpointDescription->properties, CELIX_RSA_SERVICE_IMPORTED_CONFIGS, NULL);
     if (importConfigs != NULL) {
         // Check whether this RSA must be imported
         char *ecCopy = strndup(importConfigs, strlen(importConfigs));
@@ -815,7 +923,7 @@ celix_status_t remoteServiceAdmin_importService(remote_service_admin_t *admin, e
 
         token = strtok_r(ecCopy, delimiter, &savePtr);
         while (token != NULL) {
-            if (strncmp(utils_stringTrim(token), RSA_DFI_CONFIGURATION_TYPE, 1024) == 0) {
+            if (strncmp(celix_utils_trimInPlace(token), RSA_DFI_CONFIGURATION_TYPE, 1024) == 0) {
                 importService = true;
                 break;
             }
@@ -826,7 +934,7 @@ celix_status_t remoteServiceAdmin_importService(remote_service_admin_t *admin, e
         free(ecCopy);
     } else {
         celix_logHelper_log(admin->loghelper, CELIX_LOG_LEVEL_WARNING, "Mandatory %s element missing from endpoint description",
-                OSGI_RSA_SERVICE_IMPORTED_CONFIGS);
+                            CELIX_RSA_SERVICE_IMPORTED_CONFIGS);
     }
 
     if (importService) {
@@ -835,7 +943,7 @@ celix_status_t remoteServiceAdmin_importService(remote_service_admin_t *admin, e
         const char *objectClass = celix_properties_get(endpointDescription->properties, "objectClass", NULL);
         const char *serviceVersion = celix_properties_get(endpointDescription->properties, CELIX_FRAMEWORK_SERVICE_VERSION, NULL);
 
-        celix_logHelper_log(admin->loghelper, CELIX_LOG_LEVEL_INFO, "RSA: Import service %s", endpointDescription->service);
+        celix_logHelper_log(admin->loghelper, CELIX_LOG_LEVEL_INFO, "RSA: Import service %s", endpointDescription->serviceName);
         celix_logHelper_log(admin->loghelper, CELIX_LOG_LEVEL_INFO, "Registering service factory (proxy) for service '%s'\n",
                       objectClass);
 
@@ -851,7 +959,7 @@ celix_status_t remoteServiceAdmin_importService(remote_service_admin_t *admin, e
         }
 
         celixThreadMutex_lock(&admin->importedServicesLock);
-        arrayList_add(admin->importedServices, import);
+        celix_arrayList_add(admin->importedServices, import);
         celixThreadMutex_unlock(&admin->importedServicesLock);
 
         if (status == CELIX_SUCCESS) {
@@ -862,6 +970,16 @@ celix_status_t remoteServiceAdmin_importService(remote_service_admin_t *admin, e
     return status;
 }
 
+static void remoteServiceAdmin_removeDynamicIpUrlOfImportedRegistration(remote_service_admin_t* admin, import_registration_t *registration) {
+    endpoint_description_t* endpoint = importRegistration_getEndpointDescription(registration);
+    assert(endpoint != NULL);
+    celix_imported_endpoint_url_ref_t* urlRef = celix_stringHashMap_get(admin->importedEndpointUrls, endpoint->id);
+    if (urlRef != NULL) {
+        celix_ref_put(&urlRef->ref, (void*)free);
+        celix_stringHashMap_remove(admin->importedEndpointUrls, endpoint->id);
+    }
+    return;
+}
 
 celix_status_t remoteServiceAdmin_removeImportedService(remote_service_admin_t *admin, import_registration_t *registration) {
     celix_status_t status = CELIX_SUCCESS;
@@ -869,12 +987,13 @@ celix_status_t remoteServiceAdmin_removeImportedService(remote_service_admin_t *
 
     celixThreadMutex_lock(&admin->importedServicesLock);
     int i;
-    int size = arrayList_size(admin->importedServices);
+    int size = celix_arrayList_size(admin->importedServices);
     import_registration_t * current  = NULL;
     for (i = 0; i < size; i += 1) {
-        current = arrayList_get(admin->importedServices, i);
+        current = celix_arrayList_get(admin->importedServices, i);
         if (current == registration) {
-            arrayList_remove(admin->importedServices, i);
+            celix_arrayList_removeAt(admin->importedServices, i);
+            remoteServiceAdmin_removeDynamicIpUrlOfImportedRegistration(admin, registration);
             importRegistration_destroy(current);
             break;
         }
@@ -884,7 +1003,90 @@ celix_status_t remoteServiceAdmin_removeImportedService(remote_service_admin_t *
     return status;
 }
 
-static celix_status_t remoteServiceAdmin_send(void *handle, endpoint_description_t *endpointDescription, char *request, celix_properties_t *metadata, char **reply, int* replyStatus) {
+static bool shouldTryUseOtherDynamicIp(celix_status_t useUrlStatus) {
+    switch (useUrlStatus) {
+        case CELIX_SUCCESS:
+        case CELIX_ERROR_MAKE(CELIX_FACILITY_CURL,CURLE_OUT_OF_MEMORY):
+            return false;
+        default:
+            return true;
+    }
+}
+
+static celix_status_t remoteServiceAdmin_useDynamicIpUrlsForEndpoint(remote_service_admin_t* rsa, endpoint_description_t* endpointDescription,
+celix_status_t (*useUrl)(void* handle, const char* url), void* handle) {
+    celix_status_t status = CELIX_ERROR_MAKE(CELIX_FACILITY_CURL,CURLE_COULDNT_CONNECT);
+    celixThreadMutex_lock(&rsa->importedServicesLock);
+    celix_imported_endpoint_url_ref_t* urlRef = celix_stringHashMap_get(rsa->importedEndpointUrls, endpointDescription->id);
+    if (urlRef != NULL) {
+        celix_ref_get(&urlRef->ref);
+        celixThreadMutex_unlock(&rsa->importedServicesLock);
+        status = useUrl(handle, urlRef->url);
+        celix_ref_put(&urlRef->ref, (void*)free);
+    } else {
+        celixThreadMutex_unlock(&rsa->importedServicesLock);
+    }
+    if (!shouldTryUseOtherDynamicIp(status)) {
+        return status;
+    }
+
+    const char *serviceUrl = celix_properties_get(endpointDescription->properties, (char*) RSA_DFI_ENDPOINT_URL, "");
+    const char *ipaddresses = celix_properties_get(endpointDescription->properties, CELIX_RSA_IP_ADDRESSES, NULL);
+    int port = (int)celix_properties_getAsLong(endpointDescription->properties, CELIX_RSA_PORT, RSA_PORT_DEFAULT);
+    celix_autofree char *ipStrListCopy = NULL;
+    ipStrListCopy = celix_utils_strdup(ipaddresses);
+    if (ipStrListCopy == NULL) {
+        celix_logHelper_error(rsa->loghelper, "Error duplicating ip addresses");
+        return CELIX_ENOMEM;
+    }
+    char url[256] = {0};
+    char *savePtr = NULL;
+    char *token = strtok_r(ipStrListCopy, ",", &savePtr);
+    while (token != NULL) {
+        char *ip = celix_utils_trimInPlace(token);
+        struct sockaddr_in sa;
+        if (inet_pton(AF_INET, ip, &(sa.sin_addr)) == 1) {
+            snprintf(url, sizeof(url), "http://%s:%d%s", ip, port, serviceUrl);
+        } else {
+            snprintf(url, sizeof(url), "http://[%s]:%d%s", ip, port, serviceUrl);
+        }
+        status = useUrl(handle, url);
+        if (!shouldTryUseOtherDynamicIp(status)) {
+            celix_imported_endpoint_url_ref_t* urlRefNew = calloc(1, sizeof(*urlRefNew) + strlen(url) + 1);
+            if (urlRefNew == NULL) {
+                celix_logHelper_error(rsa->loghelper, "Error allocating memory for imported endpoint url reference");
+                return CELIX_ENOMEM;
+            }
+            celix_ref_init(&urlRefNew->ref);
+            strcpy(urlRefNew->url, url);
+
+            celixThreadMutex_lock(&rsa->importedServicesLock);
+            if (celix_stringHashMap_put(rsa->importedEndpointUrls, endpointDescription->id, urlRefNew) != CELIX_SUCCESS) {
+                celix_logHelper_logTssErrors(rsa->loghelper, CELIX_LOG_LEVEL_ERROR);
+                celix_logHelper_error(rsa->loghelper, "Error storing imported endpoint url reference for endpoint %s", endpointDescription->id);
+                celix_ref_put(&urlRefNew->ref, (void*)free);
+            }else if (urlRef != NULL) {
+                celix_ref_put(&urlRef->ref, (void*)free);
+            }
+            celixThreadMutex_unlock(&rsa->importedServicesLock);
+            break;
+        }
+        token = strtok_r(NULL, ",", &savePtr);
+    }
+    return status;
+}
+
+static celix_status_t onUseUrlCallback(void* handle, const char* url) {
+    CURL *curl = handle;
+    curl_easy_setopt(curl, CURLOPT_URL, url);
+    CURLcode ret = curl_easy_perform(curl);
+    if (ret != CURLE_OK) {
+        return CELIX_ERROR_MAKE(CELIX_FACILITY_CURL, ret);
+    }
+    return CELIX_SUCCESS;
+}
+
+static celix_status_t remoteServiceAdmin_send(void *handle, endpoint_description_t *endpointDescription, char *request, celix_properties_t *metadata, char **reply) {
     remote_service_admin_t * rsa = handle;
     struct celix_post_data post;
     post.readptr = request;
@@ -905,10 +1107,10 @@ static celix_status_t remoteServiceAdmin_send(void *handle, endpoint_description
 
     const char *timeoutStr = NULL;
     // Check if the endpoint has a timeout, if so, use it.
-    timeoutStr = (char*) celix_properties_get(endpointDescription->properties, (char*) OSGI_RSA_REMOTE_PROXY_TIMEOUT, NULL);
+    timeoutStr = (char*) celix_properties_get(endpointDescription->properties, (char*) CELIX_RSA_REMOTE_PROXY_TIMEOUT, NULL);
     if (timeoutStr == NULL) {
         // If not, get the global variable and use that one.
-        bundleContext_getProperty(rsa->context, (char*) OSGI_RSA_REMOTE_PROXY_TIMEOUT, &timeoutStr);
+        bundleContext_getProperty(rsa->context, (char*) CELIX_RSA_REMOTE_PROXY_TIMEOUT, &timeoutStr);
     }
 
     // Update timeout if a property is used to set it.
@@ -922,27 +1124,24 @@ static celix_status_t remoteServiceAdmin_send(void *handle, endpoint_description
 
     curl = curl_easy_init();
     if(!curl) {
+        fclose(get.stream);
+        free(get.buf);
         status = CELIX_ILLEGAL_STATE;
     } else {
         struct curl_slist *metadataHeader = NULL;
         if (metadata != NULL && celix_properties_size(metadata) > 0) {
-            const char *key = NULL;
-            CELIX_PROPERTIES_FOR_EACH(metadata, key) {
-                const char *val = celix_properties_get(metadata, key, "");
-                size_t length = strlen(key) + strlen(val) + 18; // "X-RSA-Metadata-key: val\0"
-
+            CELIX_PROPERTIES_ITERATE(metadata, iter) {
+                size_t length = strlen(iter.key) + strlen(iter.entry.value) + 18; // "X-RSA-Metadata-key: val\0"
                 char header[length];
-
-                snprintf(header, length, "X-RSA-Metadata-%s: %s", key, val);
+                snprintf(header, length, "X-RSA-Metadata-%s: %s", iter.key, iter.entry.value);
                 metadataHeader = curl_slist_append(metadataHeader, header);
             }
 
             curl_easy_setopt(curl, CURLOPT_HTTPHEADER, metadataHeader);
         }
 
-        curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1);
-        curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout);
-        curl_easy_setopt(curl, CURLOPT_URL, url);
+        curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT, (long)timeout);
         curl_easy_setopt(curl, CURLOPT_POST, 1L);
         curl_easy_setopt(curl, CURLOPT_READFUNCTION, remoteServiceAdmin_readCallback);
         curl_easy_setopt(curl, CURLOPT_READDATA, &post);
@@ -952,12 +1151,24 @@ static celix_status_t remoteServiceAdmin_send(void *handle, endpoint_description
         if (rsa->curlShareEnabled) {
             curl_easy_setopt(curl, CURLOPT_SHARE, rsa->curlShare);
         }
-        res = curl_easy_perform(curl);
+
+        const char *ipaddresses = celix_properties_get(endpointDescription->properties, CELIX_RSA_IP_ADDRESSES, NULL);
+        if (ipaddresses == NULL) {
+            curl_easy_setopt(curl, CURLOPT_URL, url);
+            res = curl_easy_perform(curl);
+            status = (res == CURLE_OK) ? CELIX_SUCCESS:CELIX_ERROR_MAKE(CELIX_FACILITY_CURL,res);
+        } else {
+            status = remoteServiceAdmin_useDynamicIpUrlsForEndpoint(rsa, endpointDescription, onUseUrlCallback, curl);
+        }
 
         fputc('\0', get.stream);
         fclose(get.stream);
         *reply = get.buf;
-        *replyStatus = res;
+        if (status == CELIX_SUCCESS) {
+            long httpCode = 0;
+            curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
+            status = (httpCode == 200/*HTTP OK*/) ? CELIX_SUCCESS : CELIX_ERROR_MAKE(CELIX_FACILITY_HTTP,httpCode);
+        }
 
         curl_easy_cleanup(curl);
         curl_slist_free_all(metadataHeader);
@@ -983,19 +1194,4 @@ static size_t remoteServiceAdmin_write(void *contents, size_t size, size_t nmemb
     struct celix_get_data_reply *get = userp;
     fwrite(contents, size, nmemb, get->stream);
     return size * nmemb;
-}
-
-
-static void remoteServiceAdmin_log(remote_service_admin_t *admin, int level, const char *file, int line, const char *msg, ...) {
-    va_list ap;
-    va_start(ap, msg);
-    int levels[5] = {0, CELIX_LOG_LEVEL_ERROR, CELIX_LOG_LEVEL_WARNING, CELIX_LOG_LEVEL_INFO, CELIX_LOG_LEVEL_DEBUG};
-
-    char buf1[256];
-    snprintf(buf1, 256, "FILE:%s, LINE:%i, MSG:", file, line);
-
-    char buf2[256];
-    vsnprintf(buf2, 256, msg, ap);
-    celix_logHelper_log(admin->loghelper, levels[level], "%s%s", buf1, buf2);
-    va_end(ap);
 }

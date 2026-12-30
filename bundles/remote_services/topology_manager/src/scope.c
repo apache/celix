@@ -23,8 +23,10 @@
 #include "scope.h"
 #include "tm_scope.h"
 #include "topology_manager.h"
-#include "utils.h"
-#include "filter.h"
+#include "celix_utils.h"
+#include "celix_filter.h"
+
+static bool import_equal(celix_array_list_entry_t src, celix_array_list_entry_t dest);
 
 struct scope_item {
     celix_properties_t *props;
@@ -36,13 +38,11 @@ struct scope {
     hash_map_pt exportScopes;           // key is filter, value is scope_item (properties set)
 
     celix_thread_mutex_t importScopeLock;
-    array_list_pt importScopes;			// list of filters
+    celix_array_list_t* importScopes;			// list of filters
 
     celix_status_t (*exportScopeChangedHandler)(void* manager, char *filter);
     celix_status_t (*importScopeChangedHandler)(void* manager, char *filter);
 };
-
-static celix_status_t import_equal(const void *, const void *, bool *equals);
 
 /*
  * SERVICES
@@ -113,21 +113,21 @@ celix_status_t tm_addImportScope(void *handle, char *filter) {
     celix_status_t status = CELIX_SUCCESS;
     scope_pt scope = (scope_pt) handle;
 
-    filter_pt new;
-
     if (handle == NULL)
         return CELIX_ILLEGAL_ARGUMENT;
-    new = filter_create(filter);
+    celix_autoptr(celix_filter_t) new = celix_filter_create(filter);
     if (new == NULL) {
         return CELIX_ILLEGAL_ARGUMENT; // filter not parsable
     }
     if (celixThreadMutex_lock(&scope->importScopeLock) == CELIX_SUCCESS) {
-        int index = arrayList_indexOf(scope->importScopes, new);
-        filter_pt present = (filter_pt) arrayList_get(scope->importScopes, index);
+        celix_array_list_entry_t entry;
+        memset(&entry, 0, sizeof(entry));
+        entry.voidPtrVal = new;
+        int index = celix_arrayList_indexOf(scope->importScopes, entry);
+        celix_filter_t* present = celix_arrayList_get(scope->importScopes, index);
         if (present == NULL) {
-            arrayList_add(scope->importScopes, new);
+            celix_arrayList_add(scope->importScopes, celix_steal_ptr(new));
         } else {
-            filter_destroy(new);
             status = CELIX_ILLEGAL_ARGUMENT;
         }
 
@@ -142,31 +142,34 @@ celix_status_t tm_addImportScope(void *handle, char *filter) {
 celix_status_t tm_removeImportScope(void *handle, char *filter) {
     celix_status_t status = CELIX_SUCCESS;
     scope_pt scope = (scope_pt) handle;
-    filter_pt new;
+    celix_filter_t* new;
 
     if (handle == NULL)
         return CELIX_ILLEGAL_ARGUMENT;
 
-    new = filter_create(filter);
+    new = celix_filter_create(filter);
     if (new == NULL) {
         return CELIX_ILLEGAL_ARGUMENT; // filter not parsable
     }
 
     if (celixThreadMutex_lock(&scope->importScopeLock) == CELIX_SUCCESS) {
-        int index = arrayList_indexOf(scope->importScopes, new);
-        filter_pt present = (filter_pt) arrayList_get(scope->importScopes, index);
+        celix_array_list_entry_t entry;
+        memset(&entry, 0, sizeof(entry));
+        entry.voidPtrVal = new;
+        int index = celix_arrayList_indexOf(scope->importScopes, entry);
+        celix_filter_t* present = celix_arrayList_get(scope->importScopes, index);
         if (present == NULL)
             status = CELIX_ILLEGAL_ARGUMENT;
         else {
-            arrayList_removeElement(scope->importScopes, present);
-            filter_destroy(present);
+            celix_arrayList_remove(scope->importScopes, present);
+            celix_filter_destroy(present);
         }
         celixThreadMutex_unlock(&scope->importScopeLock);
     }
     if (scope->importScopeChangedHandler != NULL) {
         status = CELIX_DO_IF(status, scope->importScopeChangedHandler(scope->manager, filter));
     }
-    filter_destroy(new);
+    celix_filter_destroy(new);
     return status;
 }
 
@@ -195,8 +198,14 @@ celix_status_t scope_scopeCreate(void *handle, scope_pt *scope) {
     celixThreadMutex_create(&(*scope)->exportScopeLock, NULL);
     celixThreadMutex_create(&(*scope)->importScopeLock, NULL);
 
-    (*scope)->exportScopes = hashMap_create(utils_stringHash, NULL, utils_stringEquals, NULL);
-    arrayList_createWithEquals(import_equal, &((*scope)->importScopes));
+    (*scope)->exportScopes = hashMap_create(
+        (unsigned int (*)(const void*))celix_utils_stringHash,
+        NULL,
+        (int (*)(const void*, const void*))celix_utils_stringEquals,
+        NULL);
+    celix_array_list_create_options_t opts = CELIX_EMPTY_ARRAY_LIST_CREATE_OPTIONS;
+    opts.equalsCallback = import_equal;
+    (*scope)->importScopes = celix_arrayList_createWithOptions(&opts);
     (*scope)->exportScopeChangedHandler = NULL;
 
     return status;
@@ -218,14 +227,11 @@ celix_status_t scope_scopeDestroy(scope_pt scope) {
     }
 
     if (celixThreadMutex_lock(&scope->importScopeLock) == CELIX_SUCCESS) {
-        array_list_iterator_pt imp_iter = arrayListIterator_create(scope->importScopes);
-        while (arrayListIterator_hasNext(imp_iter)) {
-            filter_pt element = (filter_pt) arrayListIterator_next(imp_iter);
-            filter_destroy(element);
-            // no need to call arrayList_removeElement(element) because complete list is destroyed
+        for (int i = 0; i < celix_arrayList_size(scope->importScopes); i++) {
+            celix_filter_t* element = celix_arrayList_get(scope->importScopes, i);
+            celix_filter_destroy(element);
         }
-        arrayListIterator_destroy(imp_iter);
-        arrayList_destroy(scope->importScopes);
+        celix_arrayList_destroy(scope->importScopes);
         celixThreadMutex_unlock(&scope->importScopeLock);
     }
 
@@ -238,29 +244,28 @@ celix_status_t scope_scopeDestroy(scope_pt scope) {
 /*****************************************************************************
  * STATIC FUNCTIONS
  *****************************************************************************/
-static celix_status_t import_equal(const void *src, const void *dest, bool *equals) {
-    celix_status_t status;
-
-    filter_pt src_filter = (filter_pt) src;
-    filter_pt dest_filter = (filter_pt) dest;
-    status = filter_match_filter(src_filter, dest_filter, equals);
-    return status;
+static bool import_equal(celix_array_list_entry_t src, celix_array_list_entry_t dest) {
+    celix_filter_t* src_filter = src.voidPtrVal;
+    celix_filter_t* dest_filter = dest.voidPtrVal;
+    bool result;
+    result = celix_filter_equals(src_filter, dest_filter);
+    return result;
 }
 
 bool scope_allowImport(scope_pt scope, endpoint_description_t *endpoint) {
     bool allowImport = false;
-    array_list_iterator_pt iter;
 
     if (celixThreadMutex_lock(&(scope->importScopeLock)) == CELIX_SUCCESS) {
-        if (arrayList_size(scope->importScopes) == 0) {
+        if (celix_arrayList_size(scope->importScopes) == 0) {
             allowImport = true;
         } else {
-            iter = arrayListIterator_create(scope->importScopes);
-            while ((allowImport == false) && arrayListIterator_hasNext(iter)) {
-                filter_pt element = (filter_pt) arrayListIterator_next(iter);
-                filter_match(element, endpoint->properties, &allowImport);
+            for (int i = 0; i < celix_arrayList_size(scope->importScopes); i++) {
+                celix_filter_t* element = celix_arrayList_get(scope->importScopes, i);
+                allowImport = celix_filter_match(element, endpoint->properties);
+                if (allowImport) {
+                    break;
+                }
             }
-            arrayListIterator_destroy(iter);
         }
         celixThreadMutex_unlock(&scope->importScopeLock);
     }
@@ -285,7 +290,7 @@ celix_status_t scope_getExportProperties(scope_pt scope, service_reference_pt re
 
         if (serviceReference_getProperty(reference, key, &value) == CELIX_SUCCESS) {
 //        		&& strcmp(key, (char*) OSGI_RSA_SERVICE_EXPORTED_INTERFACES) != 0
-//        		&& strcmp(key, (char*) OSGI_FRAMEWORK_OBJECTCLASS) != 0) {
+//        		&& strcmp(key, (char*) CELIX_FRAMEWORK_SERVICE_NAME) != 0) {
             celix_properties_set(serviceProperties, key, value);
         }
 
@@ -300,16 +305,15 @@ celix_status_t scope_getExportProperties(scope_pt scope, service_reference_pt re
         while ((!found) && hashMapIterator_hasNext(scopedPropIter)) {
             hash_map_entry_pt scopedEntry = hashMapIterator_nextEntry(scopedPropIter);
             char *filterStr = (char *) hashMapEntry_getKey(scopedEntry);
-            filter_pt filter = filter_create(filterStr);
+            celix_autoptr(celix_filter_t) filter = celix_filter_create(filterStr);
             if (filter != NULL) {
                 // test if the scope filter matches the exported service properties
-                status = filter_match(filter, serviceProperties, &found);
+                found = celix_filter_match(filter, serviceProperties);
                 if (found) {
                     struct scope_item *item = (struct scope_item *) hashMapEntry_getValue(scopedEntry);
                     *props = item->props;
                 }
             }
-            filter_destroy(filter);
         }
         hashMapIterator_destroy(scopedPropIter);
         celix_properties_destroy(serviceProperties);

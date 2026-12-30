@@ -29,10 +29,11 @@
 #include "celix/ServiceRegistrationBuilder.h"
 #include "celix/UseServiceBuilder.h"
 #include "celix/TrackerBuilders.h"
+#include "celix/ScheduledEventBuilder.h"
 #include "celix/Bundle.h"
 #include "celix/Framework.h"
 
-#include "celix/dm/DependencyManager.h" //TODO, TBD include or forward declaration?
+#include "celix/dm/DependencyManager.h"
 
 namespace celix {
 
@@ -46,6 +47,7 @@ namespace celix {
      *  - Access bundles
      *  - Get config properties
      *
+     * @note Provided `std::string_view` values must be null terminated strings.
      * @note Thread safe.
      */
     class BundleContext {
@@ -104,10 +106,16 @@ namespace celix {
         /**
          * @brief Use a service registered in the Celix framework using a fluent builder API.
          *
+         * @warning Cannot be called from the Celix event thread.
+         *
+         * @note celix::BundleContext::useService should be considered a test util method.
+         * For production code, use celix::BundleContext::trackServices combined with use callback methods on the
+         * service tracker instead.
+         *
          * The service use can be fine tuned using the returned UseServiceBuilder API.
          *
          * With this API a Celix service can be used by providing use functions.
-         * The use function will be executed on the Celix event thread and the Celix framework
+         * The use function will be executed on the calling thread and the Celix framework
          * will ensure that the service cannot be removed while in use.
          *
          * If there are more 1 matching service, the highest ranking service will be used.
@@ -135,11 +143,17 @@ namespace celix {
         /**
          * @brief Use services registered in the Celix framework using a fluent builder API.
          *
+         * @warning Cannot be called from the Celix event thread.
+         *
+         * @note celix::BundleContext::useServices should be considered a test util method.
+         * For production code, use celix::BundleContext::trackServices combined with use callback methods on the
+         * service tracker instead.
+         *
          * The service use can be fine tuned using the returned UseServiceBuilder API.
          *
          * With this API Celix services can be used by providing use functions.
-         * The use function will be executed on the Celix event thread and the Celix framework
-         * will ensure that the service cannot be removed while in use.
+         * The use function will be executed on the calling thread and the Celix framework
+         * will ensure that the used services cannot be removed while in use.
          *
          * The use callbacks will be called for every matching service found.
          *
@@ -188,9 +202,9 @@ namespace celix {
         long findServiceWithName(const std::string& name, const std::string& filter = {}, const std::string& versionRange = {}) {
             waitIfAbleForEvents();
             celix_service_filter_options_t opts{};
-            opts.serviceName = name.empty() ? nullptr : name.c_str();
-            opts.filter = filter.empty() ? nullptr : filter.c_str();
-            opts.versionRange = versionRange.empty() ? nullptr : versionRange.c_str();
+            opts.serviceName = name.empty() ? nullptr : name.data();
+            opts.filter = filter.empty() ? nullptr : filter.data();
+            opts.versionRange = versionRange.empty() ? nullptr : versionRange.data();
             return celix_bundleContext_findServiceWithOptions(cCtx.get(), &opts);
         }
 
@@ -220,20 +234,10 @@ namespace celix {
          * @return A vector of service ids.
          */
         std::vector<long> findServicesWithName(const std::string& name, const std::string& filter = {}, const std::string& versionRange = {}) {
-            waitIfAbleForEvents();
-            celix_service_filter_options_t opts{};
-            opts.serviceName = name.empty() ? nullptr : name.c_str();
-            opts.filter = filter.empty() ? nullptr : filter.c_str();
-            opts.versionRange = versionRange.empty() ? nullptr : versionRange.c_str();
-
-            std::vector<long> result{};
-            auto cList = celix_bundleContext_findServicesWithOptions(cCtx.get(), &opts);
-            for (int i = 0; i < celix_arrayList_size(cList); ++i) {
-                long svcId = celix_arrayList_getLong(cList, i);
-                result.push_back(svcId);
-            }
-            celix_arrayList_destroy(cList);
-            return result;
+            return findServicesWithNameInternal(
+                    name.empty() ? nullptr : name.c_str(),
+                    filter.empty() ? nullptr : filter.c_str(),
+                    versionRange.empty() ? nullptr : versionRange.c_str());
         }
 
         /**
@@ -270,6 +274,8 @@ namespace celix {
         ServiceTrackerBuilder<void> trackAnyServices() {
             return ServiceTrackerBuilder<void>{cCtx, {}};
         }
+
+        //TODO UseBundleBuilder useBundles()
 
         /**
          * @brief Track bundles in the Celix framework using a fluent builder API.
@@ -324,6 +330,14 @@ namespace celix {
         }
 
         /**
+         * @brief Schedule a callback to be called after the given initial delay and/or interval using a fluent 
+         * builder API.
+         */
+        ScheduledEventBuilder scheduledEvent() {
+            return ScheduledEventBuilder{cCtx};
+        }
+
+        /**
          * @brief Install and optional start a bundle.
          *
          * Will silently ignore bundle ids < 0.
@@ -354,8 +368,13 @@ namespace celix {
          *
          * Will silently ignore bundle ids < 0.
          *
+         * If this function is called on the Celix event thread, the actual starting of the bundle will be done async
+         * and on a separate thread.
+         * If this function is called from a different thread than the Celix event thread, then the function will
+         * return after the bundle start is completed.
+         *
          * @param bndId The bundle id to start.
-         * @return true if the bundle is found & correctly started. False if not.
+         * @return true if the bundle is found & correctly started or if the bundle is started async. False if not.
          */
         bool startBundle(long bndId) {
             return celix_bundleContext_startBundle(cCtx.get(), bndId);
@@ -366,26 +385,61 @@ namespace celix {
          *
          * Will silently ignore bundle ids < 0.
          *
+         * If this function is called on the Celix event thread, the actual stopping of the bundle will be done async
+         * and on a separate thread.
+         * If this function is called from a different thread than the Celix event thread, then the function will
+         * return after the bundle stop is completed.
+         *
          * @param bndId The bundle id to stop.
-         * @return true if the bundle is found & correctly stop. False if not.
+         * @return true if the bundle is found & correctly stop or if the bundle is stopped async. False if not.
          */
         bool stopBundle(long bndId) {
             return celix_bundleContext_stopBundle(cCtx.get(), bndId);
         }
 
         /**
+         * @brief Update the bundle with the provided bundle id async.
+         *
+         * This will do the following:
+         *  - Stop the bundle (if needed);
+         *  - Update the bundle revision if a newer bundle zip if found;
+         *  - Start the bundle, if it was started.
+         *
+         * Will silently ignore bundle ids < 0.
+         *
+         * If this function is called on the Celix event thread, the actual updating of the bundle will be done async
+         * and on a separate thread.
+         * If this function is called from a different thread than the Celix event thread, then the function will
+         * return after the bundle update is completed.
+         *
+         * @param ctx The bundle context
+         * @param bndId The bundle id to start.
+         * @param updatedBundleUrl The optional updated bundle url to the bundle zip file. If empty, the existing
+         *                         bundle url from the bundle cache will be used.
+         * @return true if the bundle is found & correctly started or if the bundle is updated async. False if not.
+         */
+        bool updateBundle(long bndId, const std::string& updatedBundleUrl = {}) {
+            return celix_bundleContext_updateBundle(cCtx.get(), bndId, updatedBundleUrl.empty() ? nullptr : updatedBundleUrl.data());
+        }
+
+        /**
          * @brief List the installed and started bundle ids.
-         * The bundle ids does not include the framework bundle (bundle id celix::FRAMEWORK_BUNDLE_ID).
+         * The bundle ids does not include the framework bundle (bundle id CELIX_FRAMEWORK_BUNDLE_ID).
+         *
+         * @return A vector with bundle ids.
          */
         std::vector<long> listBundleIds() const {
-            std::vector<long> result{};
-            auto* ids = celix_bundleContext_listBundles(cCtx.get());
-            result.reserve(celix_arrayList_size(ids));
-            for (int i = 0 ; i < celix_arrayList_size(ids); ++i) {
-                result.push_back(celix_arrayList_getLong(ids, i));
-            }
-            celix_arrayList_destroy(ids);
-            return result;
+            return listBundlesInternal(true);
+        }
+
+        /**
+         * @brief List the installed bundle ids.
+         * The bundle ids does not include the framework bundle (bundle id CELIX_FRAMEWORK_BUNDLE_ID).
+         *
+         * @return A vector with bundle ids.
+         */
+        std::vector<long> listInstalledBundleIds() {
+            return listBundlesInternal(false);
         }
 
         /**
@@ -463,7 +517,7 @@ namespace celix {
         /**
          * @brief Get the bundle id for the bundle of this bundle context
          */
-         long getBundleId() const {
+        long getBundleId() const {
              return bnd.getId();
          }
 
@@ -486,19 +540,19 @@ namespace celix {
         /**
          * @brief Get the C bundle context.
          *
-         * @warning Try not the depend on the C API from a C++ bundle. If features are missing these should be added to
-         * the C++ API.
+         * @warning Try not the depend on the C API from a C++ BundleContext.
+         * If features are missing these should be added to the C++ API.
          */
         celix_bundle_context_t* getCBundleContext() const {
             return cCtx.get();
         }
 
         /**
-         * @brief Logs a message to the Celix framework logger using the TRACE log level.
+         * @brief Log a message to the Celix framework logger using the TRACE log level.
          *
          * @note Only supports printf style call (so use c_str() instead of std::string)
          */
-        void logTrace(const char* format...) {
+        void logTrace(const char* format...) __attribute__((format(printf,2,3))) {
             va_list args;
             va_start(args, format);
             celix_bundleContext_vlog(cCtx.get(), CELIX_LOG_LEVEL_TRACE, format, args);
@@ -506,11 +560,11 @@ namespace celix {
         }
 
         /**
-         * @brief Logs a message to the Celix framework logger using the DEBUG log level.
+         * @brief Log a message to the Celix framework logger using the DEBUG log level.
          *
          * @note Only supports printf style call (so use c_str() instead of std::string)
          */
-        void logDebug(const char* format...) {
+        void logDebug(const char* format...) __attribute__((format(printf,2,3))) {
             va_list args;
             va_start(args, format);
             celix_bundleContext_vlog(cCtx.get(), CELIX_LOG_LEVEL_DEBUG, format, args);
@@ -518,11 +572,11 @@ namespace celix {
         }
 
         /**
-         * @brief Logs a message to the Celix framework logger using the INFO log level.
+         * @brief Log a message to the Celix framework logger using the INFO log level.
          *
          * @note Only supports printf style call (so use c_str() instead of std::string)
          */
-        void logInfo(const char* format...) {
+        void logInfo(const char* format...) __attribute__((format(printf,2,3))) {
             va_list args;
             va_start(args, format);
             celix_bundleContext_vlog(cCtx.get(), CELIX_LOG_LEVEL_INFO, format, args);
@@ -530,11 +584,11 @@ namespace celix {
         }
 
         /**
-         * @brief Logs a message to the Celix framework logger using the WARNING log level.
+         * @brief Log a message to the Celix framework logger using the WARNING log level.
          *
          * @note Only supports printf style call (so use c_str() instead of std::string)
          */
-        void logWarn(const char* format...) {
+        void logWarn(const char* format...) __attribute__((format(printf,2,3))) {
             va_list args;
             va_start(args, format);
             celix_bundleContext_vlog(cCtx.get(), CELIX_LOG_LEVEL_WARNING, format, args);
@@ -542,11 +596,11 @@ namespace celix {
         }
 
         /**
-         * @brief Logs a message to the Celix framework logger using the ERROR log level.
+         * @brief Log a message to the Celix framework logger using the ERROR log level.
          *
          * @note Only supports printf style call (so use c_str() instead of std::string)
          */
-        void logError(const char* format...) {
+        void logError(const char* format...) __attribute__((format(printf,2,3))) {
             va_list args;
             va_start(args, format);
             celix_bundleContext_vlog(cCtx.get(), CELIX_LOG_LEVEL_ERROR, format, args);
@@ -554,15 +608,23 @@ namespace celix {
         }
 
         /**
-         * @brief Logs a message to the Celix framework logger using the FATAL log level.
+         * @brief Log a message to the Celix framework logger using the FATAL log level.
          *
          * @note Only supports printf style call (so use c_str() instead of std::string)
          */
-        void logFatal(const char* format...) {
+        void logFatal(const char* format...) __attribute__((format(printf,2,3))) {
             va_list args;
             va_start(args, format);
             celix_bundleContext_vlog(cCtx.get(), CELIX_LOG_LEVEL_FATAL, format, args);
             va_end(args);
+        }
+
+        /**
+         * @brief Log celix per-thread error messages to the Celix framework logger using the provided log level.
+         * Silently ignores log level CELIX_LOG_LEVEL_DISABLED.
+         */
+        void logTssErrors(celix_log_level_e level) {
+            celix_bundleContext_logTssErrors(cCtx.get(), level);
         }
 
         /**
@@ -600,6 +662,35 @@ namespace celix {
             }
          }
     private:
+        std::vector<long> listBundlesInternal(bool activeOnly) const {
+            std::vector<long> result{};
+            auto* ids = activeOnly ?
+                        celix_bundleContext_listBundles(getCBundleContext()) :
+                        celix_bundleContext_listInstalledBundles(getCBundleContext());
+            result.reserve(celix_arrayList_size(ids));
+            for (int i = 0; i < celix_arrayList_size(ids); ++i) {
+                result.push_back(celix_arrayList_getLong(ids, i));
+            }
+            celix_arrayList_destroy(ids);
+            return result;
+        }
+
+        std::vector<long> findServicesWithNameInternal(const char* name, const char* filter, const char* versionRange) {
+            waitIfAbleForEvents();
+            celix_service_filter_options_t opts{};
+            opts.serviceName = name;
+            opts.filter = filter;
+            opts.versionRange = versionRange;
+
+            std::vector<long> result{};
+            auto cList = celix_bundleContext_findServicesWithOptions(cCtx.get(), &opts);
+            for (int i = 0; i < celix_arrayList_size(cList); ++i) {
+                long svcId = celix_arrayList_getLong(cList, i);
+                result.push_back(svcId);
+            }
+            celix_arrayList_destroy(cList);
+            return result;
+        }
 
         const std::shared_ptr<celix_bundle_context_t> cCtx;
         const std::shared_ptr<celix::dm::DependencyManager> dm;

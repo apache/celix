@@ -40,8 +40,8 @@
 #define ETCD_HEADER_INDEX               "X-Etcd-Index: "
 
 #define MAX_OVERHEAD_LENGTH           64
-#define DEFAULT_CURL_TIMEOUT          10
-#define DEFAULT_CURL_CONNECT_TIMEOUT  10
+#define DEFAULT_CURL_TIMEOUT          10L
+#define DEFAULT_CURL_CONNECT_TIMEOUT  10L
 
 struct etcdlib_struct {
     char *host;
@@ -252,7 +252,7 @@ etcd_get_recursive_values(json_t *js_root, etcdlib_key_value_callback callback, 
 
 static long long etcd_get_current_index(const char *headerData) {
     long long index = -1;
-    char *indexStr = strstr(headerData, ETCD_HEADER_INDEX);
+    const char *indexStr = strstr(headerData, ETCD_HEADER_INDEX);
     indexStr += strlen(ETCD_HEADER_INDEX);
 
     if (sscanf(indexStr, "%lld\n", &index) == 1) {
@@ -637,12 +637,12 @@ static size_t WriteMemoryCallback(void *contents, size_t size, size_t nmemb, voi
     size_t realsize = size * nmemb;
     struct MemoryStruct *mem = (struct MemoryStruct *) userp;
 
-    mem->memory = realloc(mem->memory, mem->memorySize + realsize + 1);
-    if (mem->memory == NULL) {
-        /* out of memory! */
+    void* newMem = realloc(mem->memory, mem->memorySize + realsize + 1);
+    if (newMem == NULL) {
         fprintf(stderr, "[ETCDLIB] Error: not enough memory (realloc returned NULL)\n");
         return 0;
     }
+    mem->memory = newMem;
 
     memcpy(&(mem->memory[mem->memorySize]), contents, realsize);
     mem->memorySize += realsize;
@@ -655,12 +655,13 @@ static size_t WriteHeaderCallback(void *contents, size_t size, size_t nmemb, voi
     size_t realsize = size * nmemb;
     struct MemoryStruct *mem = (struct MemoryStruct *) userp;
 
-    mem->header = realloc(mem->header, mem->headerSize + realsize + 1);
-    if (mem->header == NULL) {
+    void* newHeader = realloc(mem->header, mem->headerSize + realsize + 1);
+    if (newHeader == NULL) {
         /* out of memory! */
         fprintf(stderr, "[ETCDLIB] Error: not enough header-memory (realloc returned NULL)\n");
         return 0;
     }
+    mem->header = newHeader;
 
     memcpy(&(mem->header[mem->headerSize]), contents, realsize);
     mem->headerSize += realsize;
@@ -681,7 +682,7 @@ performRequest(CURL **curl, pthread_mutex_t *mutex, char *url, request_t request
         curl_easy_reset(*curl);
     }
 
-    curl_easy_setopt(*curl, CURLOPT_NOSIGNAL, 1);
+    curl_easy_setopt(*curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(*curl, CURLOPT_TIMEOUT, DEFAULT_CURL_TIMEOUT);
     curl_easy_setopt(*curl, CURLOPT_CONNECTTIMEOUT, DEFAULT_CURL_CONNECT_TIMEOUT);
     curl_easy_setopt(*curl, CURLOPT_FOLLOWLOCATION, 1L);

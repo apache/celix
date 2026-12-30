@@ -19,7 +19,8 @@
 
 #include <syslog.h>
 
-#include "celix_api.h"
+#include "celix_bundle_activator.h"
+#include "celix_compiler.h"
 #include "celix_log_sink.h"
 
 typedef struct celix_syslog_writer_activator {
@@ -27,7 +28,7 @@ typedef struct celix_syslog_writer_activator {
     long logSinkSvcId;
 } celix_syslog_writer_activator_t;
 
-static void celix_syslogWriter_sinkLog(void *handle __attribute__((unused)), celix_log_level_e level, long logServiceId  __attribute__((unused)), const char* logServiceName, const char* file, const char* function, int line, const char *format, va_list formatArgs) {
+static void celix_syslogWriter_sinkLog(void *handle CELIX_UNUSED, celix_log_level_e level, long logServiceId  CELIX_UNUSED, const char* logServiceName, const char* file, const char* function, int line, const char *format, va_list formatArgs) {
 
     //note details are note used
     (void)file;
@@ -58,7 +59,10 @@ static void celix_syslogWriter_sinkLog(void *handle __attribute__((unused)), cel
     }
 
     char buffer[1024];
-    size_t needed = vsnprintf(buffer, 1024, format, formatArgs);
+    va_list argCopy;
+    va_copy(argCopy, formatArgs);
+    size_t needed = vsnprintf(buffer, 1024, format, argCopy);
+    va_end(argCopy);
     if (needed > 1024) {
         char *allocatedBuffer = NULL;
         vasprintf(&allocatedBuffer, format, formatArgs);

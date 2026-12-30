@@ -24,7 +24,7 @@
 #include "celix_bundle_context.h"
 #include "celix_errno.h"
 
-#define OSGI_SHELL_COMMAND_SEPARATOR " "
+#define CELIX_SHELL_COMMAND_SEPARATOR " "
 
 #ifdef __cplusplus
 extern "C" {
@@ -47,6 +47,8 @@ bool stopCommand_execute(void *handle, const char *commandLine, FILE *outStream,
 bool installCommand_execute(void *handle, const char *commandLine, FILE *outStream, FILE *errStream);
 
 bool uninstallCommand_execute(void *handle, const char *commandLine, FILE *outStream, FILE *errStream);
+
+bool unloadCommand_execute(void *handle, const char *commandLine, FILE *outStream, FILE *errStream);
 
 bool updateCommand_execute(void *handle, const char *commandLine, FILE *outStream, FILE *errStream);
 

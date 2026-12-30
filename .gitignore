@@ -20,16 +20,18 @@
 
 /.project
 .DS_Store
+.clion.source.upload.marker
 .idea
 .vscode
 *.iml
 *.pyc
 *.enc
 *.pub
-*.png
 
 build
 cmake-build*
 nbproject
 target
 html
+CMakeUserPresets.json
+

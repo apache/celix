@@ -15,130 +15,135 @@
 # specific language governing permissions and limitations
 # under the License.
 
-find_package(LIBZIP REQUIRED)
+celix_subproject(UTILS "Option to enable building the Utilities library" ON)
+if (UTILS)
+    find_package(libzip REQUIRED)
+    find_package(jansson REQUIRED)
+    find_package(libuv REQUIRED)
 
-set(MEMSTREAM_SOURCES )
-set(MEMSTREAM_INCLUDES )
-include(CheckFunctionExists)
-#check_function_exists(fmemopen FMEMOPEN_EXISTS)
-check_function_exists(open_memstream OPEN_MEMSTREAM_EXISTS)
-if (NOT OPEN_MEMSTREAM_EXISTS)
-    set(MEMSTREAM_SOURCES src/memstream/open_memstream.c  src/memstream/fmemopen.c ${MEMSTREAM_SOURCES})
-    set(MEMSTREAM_INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/include/memstream ${MEMSTREAM_INCLUDE_DIR})
-    install(DIRECTORY include/memstream/ DESTINATION include/celix/memstream COMPONENT framework)
-endif()
+    set(MEMSTREAM_SOURCES )
+    set(MEMSTREAM_INCLUDES )
 
-add_library(utils SHARED
-    src/array_list.c
-    src/hash_map.c
-    src/linked_list.c
-    src/linked_list_iterator.c
-    src/celix_threads.c
-    src/version.c
-    src/version_range.c
-    src/properties.c
-    src/utils.c
-    src/ip_utils.c
-    src/filter.c
-    src/celix_log_utils.c
-    src/celix_file_utils.c
-    ${MEMSTREAM_SOURCES}
-)
-set_target_properties(utils PROPERTIES OUTPUT_NAME "celix_utils")
-target_link_libraries(utils PRIVATE libzip::libzip)
+    set(UTILS_SRC
+            src/array_list.c
+            src/hash_map.c
+            src/celix_threads.c
+            src/version.c
+            src/version_range.c
+            src/properties.c
+            src/properties_encoding.c
+            src/utils.c
+            src/filter.c
+            src/celix_log_level.c
+            src/celix_log_utils.c
+            src/celix_hash_map.c
+            src/celix_file_utils.c
+            src/celix_convert_utils.c
+            src/celix_errno.c
+            src/celix_err.c
+            src/celix_cleanup.c
+            src/celix_array_list_encoding.c
+            src/celix_json_utils.c
+            ${MEMSTREAM_SOURCES}
+            )
+    set(UTILS_PRIVATE_DEPS libzip::zip jansson::jansson)
+    set(UTILS_PUBLIC_DEPS libuv::uv)
 
-if (NOT OPEN_MEMSTREAM_EXISTS)
-    target_compile_definitions(utils PUBLIC -DNO_MEMSTREAM_AVAILABLE)
+    add_library(utils SHARED ${UTILS_SRC})
+
+    set_target_properties(utils
+            PROPERTIES
+            SOVERSION ${CELIX_MAJOR}
+            OUTPUT_NAME "celix_utils")
+    celix_target_hide_symbols(utils)
+
+    if (ANDROID)
+        target_compile_definitions(utils PRIVATE -DUSE_FILE32API)
+    endif ()
+
+    if (NOT APPLE)
+        set(UTILS_PUBLIC_DEPS ${UTILS_PUBLIC_DEPS} rt)
+    endif ()
+
+    target_include_directories(utils PUBLIC
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_LIST_DIR}/include>
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_LIST_DIR}/include_internal> #Note not installed, only for project internal usage
+            )
+    target_include_directories(utils PRIVATE src include_deprecated)
+    IF(UNIX AND NOT ANDROID)
+        set(UTILS_PRIVATE_DEPS ${UTILS_PRIVATE_DEPS} m pthread)
+    ELSEIF(ANDROID)
+        set(UTILS_PRIVATE_DEPS ${UTILS_PRIVATE_DEPS} m)
+    ENDIF()
+
+    target_link_libraries(utils PUBLIC ${UTILS_PUBLIC_DEPS} PRIVATE ${UTILS_PRIVATE_DEPS})
+    generate_export_header(utils
+            BASE_NAME "CELIX_UTILS"
+            EXPORT_FILE_NAME "${CMAKE_BINARY_DIR}/celix/gen/includes/utils/celix_utils_export.h")
+    target_include_directories(utils PUBLIC $<BUILD_INTERFACE:${CMAKE_BINARY_DIR}/celix/gen/includes/utils>)
+    target_include_directories(utils PRIVATE $<BUILD_INTERFACE:${CMAKE_BINARY_DIR}/celix/gen/src/utils>)
+
+    #Configure celix_err_constant header file
+    set(CELIX_ERR_BUFFER_SIZE 512 CACHE STRING "The size of the thread-specific buffer used for library error messages")
+    configure_file("${CMAKE_CURRENT_LIST_DIR}/src/celix_err_constants.h.in" "${CMAKE_BINARY_DIR}/celix/gen/includes/utils/celix_err_constants.h" @ONLY)
+
+    #Configure celix_utils_private_constants header file
+    set(CELIX_UTILS_MAX_STRLEN 1073741824 CACHE STRING "The maximum string length used for string util functions")
+    set(CELIX_PROPERTIES_OPTIMIZATION_STRING_BUFFER_SIZE 128 CACHE STRING "The string optimization buffer size used for properties")
+    set(CELIX_PROPERTIES_OPTIMIZATION_ENTRIES_BUFFER_SIZE 16 CACHE STRING "The entries optimization buffer size used for properties")
+    configure_file("${CMAKE_CURRENT_LIST_DIR}/src/celix_utils_private_constants.h.in" "${CMAKE_BINARY_DIR}/celix/gen/src/utils/celix_utils_private_constants.h" @ONLY)
+
+    install(TARGETS utils EXPORT celix LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT framework
+            INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/celix/utils)
+    install(DIRECTORY include/
+            DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/celix/utils/
+            COMPONENT framework PATTERN memstream* EXCLUDE)
+    install(DIRECTORY ${CMAKE_BINARY_DIR}/celix/gen/includes/utils/
+            DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/celix/utils/
+            COMPONENT framework)
+
+    #TODO #509, remove installation of deprecated headers
+    install(DIRECTORY include_deprecated/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/celix/utils COMPONENT framework)
+
+    #Alias setup to match external usage
+    add_library(Celix::utils ALIAS utils)
+
+    if (ENABLE_TESTING AND EI_TESTS)
+        add_subdirectory(error_injector)
+    endif ()
+
+    if (ENABLE_TESTING)
+        add_library(utils_cut STATIC ${UTILS_SRC})
+        target_compile_definitions(utils_cut PRIVATE CELIX_UTILS_STATIC_DEFINE)
+        target_include_directories(utils_cut PUBLIC
+                ${CMAKE_CURRENT_LIST_DIR}/include
+                ${CMAKE_CURRENT_LIST_DIR}/include_internal
+                ${CMAKE_BINARY_DIR}/celix/gen/includes/utils
+                ${CMAKE_BINARY_DIR}/celix/gen/src/utils
+                src include_deprecated
+                )
+        target_link_libraries(utils_cut PUBLIC ${UTILS_PUBLIC_DEPS} ${UTILS_PRIVATE_DEPS})
+
+        add_subdirectory(gtest)
+    endif ()
+
+
+    if (ENABLE_FUZZING)
+        add_library(utils_cuf STATIC ${UTILS_SRC})
+        target_compile_definitions(utils_cuf PRIVATE CELIX_UTILS_STATIC_DEFINE)
+        target_include_directories(utils_cuf PUBLIC
+                        ${CMAKE_CURRENT_LIST_DIR}/include
+                        ${CMAKE_CURRENT_LIST_DIR}/include_internal
+                        ${CMAKE_BINARY_DIR}/celix/gen/includes/utils
+                        ${CMAKE_BINARY_DIR}/celix/gen/src/utils
+                        include_deprecated
+                        )
+        target_link_libraries(utils_cuf PUBLIC ${UTILS_PUBLIC_DEPS} ${UTILS_PRIVATE_DEPS})
+        target_compile_options(utils_cuf PRIVATE -fsanitize=fuzzer)
+        target_link_options(utils_cuf PRIVATE -Wl,--gc-sections)
+
+        add_subdirectory(fuzzing)
+    endif ()
+
+    add_subdirectory(benchmark)
 endif ()
-
-if (ANDROID)
-    target_compile_definitions(utils PRIVATE -DUSE_FILE32API)
-endif ()
-
-if (NOT APPLE) 
-    target_link_libraries(utils PUBLIC -lrt)
-endif ()
-
-target_include_directories(utils PUBLIC
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_LIST_DIR}/include>
-        $<BUILD_INTERFACE:${MEMSTREAM_INCLUDE_DIR}>
-        $<INSTALL_INTERFACE:include/celix>
-)
-target_include_directories(utils PRIVATE src)
-set_target_properties(utils PROPERTIES "SOVERSION" 2)
-
-IF(UNIX AND NOT ANDROID)
-    target_link_libraries(utils PRIVATE m pthread)
-ELSEIF(ANDROID)
-    target_link_libraries(utils PRIVATE m)
-ENDIF()
-
-install(TARGETS utils EXPORT celix DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT framework)
-install(DIRECTORY include/ DESTINATION include/celix COMPONENT framework
-        PATTERN memstream* EXCLUDE)
-
-#Alias setup to match external usage
-add_library(Celix::utils ALIAS utils)
-
-
-if (ENABLE_TESTING)
-    add_subdirectory(gtest)
-
-    find_package(CppUTest REQUIRED)
-
-    include_directories(SYSTEM PRIVATE ${CppUTest_INCLUDE_DIR})
-    include_directories(include)
-    include_directories(src)
-
-    add_executable(hash_map_test private/test/hash_map_test.cpp)
-    target_link_libraries(hash_map_test Celix::utils ${CppUTest_LIBRARY} pthread)
-
-    add_executable(array_list_test private/test/array_list_test.cpp)
-    target_link_libraries(array_list_test  Celix::utils ${CppUTest_LIBRARY} pthread)
-
-    add_executable(celix_threads_test private/test/celix_threads_test.cpp)
-    target_link_libraries(celix_threads_test Celix::utils ${CppUTest_LIBRARY} ${CppUTest_EXT_LIBRARIES} pthread)
-
-    add_executable(linked_list_test private/test/linked_list_test.cpp)
-    target_link_libraries(linked_list_test  Celix::utils ${CppUTest_LIBRARY} pthread)
-
-    add_executable(properties_test private/test/properties_test.cpp)
-    target_link_libraries(properties_test ${CppUTest_LIBRARY} ${CppUTest_EXT_LIBRARIES}  Celix::utils pthread)
-
-    add_executable(utils_test private/test/utils_test.cpp)
-    target_link_libraries(utils_test ${CppUTest_LIBRARY}  Celix::utils pthread)
-
-    add_executable(ip_utils_test private/test/ip_utils_test.cpp)
-    target_link_libraries(ip_utils_test ${CppUTest_LIBRARY}  Celix::utils pthread)
-
-    add_executable(filter_test private/test/filter_test.cpp)
-    target_link_libraries(filter_test ${CppUTest_LIBRARY}  Celix::utils pthread)
-
-    add_executable(version_test private/test/version_test.cpp)
-    target_link_libraries(version_test ${CppUTest_LIBRARY}  Celix::utils pthread)
-
-    configure_file(private/resources-test/properties.txt ${CMAKE_CURRENT_BINARY_DIR}/resources-test/properties.txt COPYONLY)
-
-    add_test(NAME run_array_list_test COMMAND array_list_test)
-    add_test(NAME run_hash_map_test COMMAND hash_map_test)
-    add_test(NAME run_celix_threads_test COMMAND celix_threads_test)
-    add_test(NAME run_linked_list_test COMMAND linked_list_test)
-    add_test(NAME run_properties_test COMMAND properties_test)
-    add_test(NAME run_utils_test COMMAND utils_test)
-    add_test(NAME run_ip_utils_test COMMAND ip_utils_test)
-    add_test(NAME filter_test COMMAND filter_test)
-    add_test(NAME version_test COMMAND version_test)
-
-    setup_target_for_coverage(array_list_test)
-    setup_target_for_coverage(hash_map_test)
-    setup_target_for_coverage(celix_threads_test)
-    setup_target_for_coverage(linked_list_test)
-    setup_target_for_coverage(properties_test)
-    setup_target_for_coverage(utils_test)
-    setup_target_for_coverage(ip_utils_test)
-    setup_target_for_coverage(filter_test)
-    setup_target_for_coverage(version_test)
-
-endif ()
-
-add_subdirectory(benchmark)

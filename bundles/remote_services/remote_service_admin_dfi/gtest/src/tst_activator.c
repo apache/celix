@@ -20,13 +20,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-
-#include <celix_api.h>
-
+#include "celix_threads.h"
+#include "celix_bundle_context.h"
 #include "tst_service.h"
 #include "calculator_service.h"
 #include "remote_example.h"
 #include <unistd.h>
+#include "celix_utils.h"
+#include "celix_dm_component.h"
+#include "dm_dependency_manager.h"
+#include "celix_bundle_activator.h"
 
 //note exports double diff variable (time in ms)
 #define TIMED_EXPR(expr) \
@@ -344,7 +347,6 @@ static celix_status_t bndStart(struct activator *act, celix_bundle_context_t* ct
         opts.set = bndSetCalc;
         opts.callbackHandle = act;
         opts.filter.serviceName = CALCULATOR_SERVICE;
-        opts.filter.ignoreServiceLanguage = true;
         act->trackerId1 = celix_bundleContext_trackServicesWithOptions(ctx, &opts);
     }
     {
@@ -352,7 +354,6 @@ static celix_status_t bndStart(struct activator *act, celix_bundle_context_t* ct
         opts.set = bndSetRemoteExample;
         opts.callbackHandle = act;
         opts.filter.serviceName = REMOTE_EXAMPLE_NAME;
-        opts.filter.ignoreServiceLanguage = true;
         act->trackerId2 = celix_bundleContext_trackServicesWithOptions(ctx, &opts);
     }
 

@@ -15,11 +15,9 @@
 # specific language governing permissions and limitations
 # under the License.
 
-celix_subproject(LAUNCHER "Option to build the launcher" "ON" DEPS UTILS FRAMEWORK)
-if (LAUNCHER) 
+celix_subproject(LAUNCHER "Option to build the launcher" "ON")
+if (LAUNCHER)
     find_package(CURL REQUIRED)
-
-    include_directories(public/include)
 
     #celix launcher linked to libc
     add_executable(launcher
@@ -29,11 +27,8 @@ if (LAUNCHER)
     set_target_properties(launcher PROPERTIES "INSTALL_RPATH" "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}")
     target_include_directories(launcher PRIVATE src)
 
-    target_link_libraries(launcher PRIVATE Celix::framework)
-    if (NOT ANDROID)
-        target_link_libraries(launcher PRIVATE Celix::dfi) #note not strictly needed, but ensure libdfi is a dep for the framework, useful when create docker images
-    endif()
-    
+    target_link_libraries(launcher PRIVATE Celix::framework CURL::libcurl)
+
     install(TARGETS launcher EXPORT celix RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT framework)
     #Setup target aliases to match external usage
     add_executable(Celix::launcher ALIAS launcher)

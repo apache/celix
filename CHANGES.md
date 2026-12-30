@@ -19,20 +19,169 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# Changes for 2.2.1
+# Noteworthy Changes for 3.0.0 (TBD)
 
-# Fixes
+## Backwards incompatible changes
 
-- Fixes etcdlib CMake setup to that etcdlib can be build as a separate project
+- Deployment Admin bundle has been removed and is no longer supported.
+- The libs `dependency_manager_static`, `shell_dm` and `dependency_manager_cxx_static` are removed. These libraries are
+  not needed anymore. The dependency manager is an integral part of the framework lib and the `dm` command is part 
+  of the standard shell commands.
+- Shell v2 api is removed and no longer supported.
+- Logging v2 api is removed and no longer supported.
+- Bonjour Shell bundle is removed and no longer supported.
+- pubsub_serializer.h is removed and no longer supported. Use pubsub_message_serialization_service.h instead.
+- C++11 support for dm is removed. C++14 is now the minimum required version.
+- C++17 string_view support is removed from the utils and framework lib.
+- Apache Celix CMake container & bundle functions without a celix_ prefix or infix are removed.
+- Apache Celix CMake support for creating docker images and creating runtimes dirs is removed.
+- Support and usage of "service.lang" service property is removed.
+- Rename of `CELIX_FRAMEWORK_FRAMEWORK_CACHE_DIR` config property to `CELIX_FRAMEWORK_CACHE_DIR`.
+- Rename of `OSGI_FRAMEWORK_FRAMEWORK_UUID` config property to `CELIX_FRAMEWORK_UUID`.
+- Support for OSGI_FRAMEWORK_* config properties are dropped. Use CELIX_FRAMEWORK_* instead. This includes: 
+  Note this includes the `OSGI_FRAMEWORK_FRAMEWORK_STORAGE` ("org.osgi.framework.storage") config property, 
+  which has been replaced with the `CELIX_FRAMEWORK_CACHE_DIR` config property. 
+  - The `OSGI_FRAMEWORK_OBJECTCLASS` ("objectClass") service property, replacement is `CELIX_FRAMEWORK_SERVICE_NAME`. 
+  - The `OSGI_FRAMEWORK_FRAMEWORK_STORAGE` ("org.osgi.framework.storage") config property, replacement is `CELIX_FRAMEWORK_CACHE_DIR`.
+  - The `CELIX_FRAMEWORK_FRAMEWORK_STORAGE_CLEAN_NAME` ("org.osgi.framework.storage.clean") config property, replacement 
+    is `CELIX_FRAMEWORK_CLEAN_CACHE_DIR_ON_CREATE`.
+  - The `OSGI_FRAMEWORK_UUID` ("org.osgi.framework.uuid") config property, replacement is `CELIX_FRAMEWORK_UUID`.
+- Removed support for bundle activator symbols without a `celix_` prefix.
+- Removed service property constant `CELIX_FRAMEWORK_SERVICE_PID`.
+- Support and usage of "service.lang" service property is removed. 
+- pubsub_serializer.h is removed and no longer supported. Use pubsub_message_serialization_service.h instead.
+- C Properties are no longer a direct typedef of `hashmap`. 
+- celix_string/long_hashmap put functions now return a celix_status_t instead of bool (value replaced). 
+  THe celix_status_t is used to indicate an ENOMEM error.
+- Embedded bundles are no longer supported.
+- properties.h is removed and no longer supported. Use celix_properties.h instead.
+- linked_list.h is removed and no longer supported. Use celix_array_list.h instead.
+- ip_utils.h is removed and no longer supported.  
+- array_list.h is removed and no longer supported. Use celix_array_list.h instead.
+- utils.h is removed and no longer supported. Use celix_utils.h instead.
+- export.h is removed and no longer supported.
+- celix_utils_api.h is removed and no longer supported.
+- the celix_arrayList_add function no longer accepts a NULL value.
+- version.h and version_range.h are removed and no longer supported. Use celix_version.h and celix_version_range.h 
+  instead.
+- The signature of `celix_bundleContext_trackServices` has changed. The signature is now simpler to better support
+  the use-case of using a service tracker with the `celix_bundleContext_useTrackedService*` functions.
+  The `celix_bundleContext_trackServicesWithOptions` is still available for more advanced use-cases.
+- Function `celix_bundle_destroyServiceTrackerList` is removed. The returned array list from 
+  `celix_bundle_listServiceTrackers` is now configured to destroy the service trackers info entries.
+- It is no longer possible to use the `celix_bundleContext_useService*` functions or `celix::BundleContxt::useService*` 
+  methods on the Celix event thread. The calls will now immediately return and log an error if called on the
+  Celix event thread.
+- Apache Celix filter now uses the underlying `properties` value types for matching.
+  This means that it is more important to add service properties with the correct type.
+- Celix C++ Exception are now defined in the `celix/exceptions.h` header file. The `celix/Exception.h`
+  and `celix/IOException.h` are removed.
+- The seperator for `CELIX_AUTO_START_0` .. `CELIX_AUTO_START_6` and `CELIX_AUTO_INSTALL` is now a comma instead of a
+  space.
+- The launcher now only has two public functions: `celix_launcher_launchAndWait` and `celix_launcher_triggerStop`. The
+  other functions are removed.
+- The manifest format has been changed to JSON, and the manifest attribute names have been changed.
+  The old manifest format is no longer supported.
+  The old manifest attribute names are also no longer defined in `celix_constants.h`.
+- Using jar to packaging bundles is no longer support. Jar was used to ensure the MANIFEST.MF was the first
+  entry in a bundle zip file, but MANIFEST.MF is no longer used (replaced by MANIFEST.json).
+- It is no longer to set required or optional dependencies via `celix_dmServiceDependency_setRequired` or `setRequired`. This is now possible by using the new `celix_dmServiceDependency_setMinimalCardinality` or `setMinimalCardinality` function.
 
-# Changes for 2.2.0
+## New Features
+
+- Type support for value in celix Properties, including support for arrays.
+- Support for minimal cardinality of service dependencies. Setting a minimal cardinality will determine the amount of services that are required before a service dependency is available. 
+
+# Noteworthy Changes for 2.4.0 (2023-09-27)
+
+## New Features
+
+- V2 Shared memory for remote service admin.
+- Zeroconf discovery of remote services.
+- Symbol visibility support: Bundle symbols are now hidden by default, except for the bundle activator.
+- Error injection library (for testing).
+- Coding convention documentation.
+- Celix error library for printing errors when no framework is available.
+- Scope-based Resource Management (RAII-light for C).
+- Support for uncompressed bundle deployment, which enables multiple frameworks to share the bundle resources by
+  using unzipped bundle dirs instead of a zip files as BUNDLES arguments in `add_celix_container`.
+- Scheduled event support, so that (low-frequency / non IO blocking) events can be scheduled on the Apache Celix event
+  thread. 
+
+## Improvements
+
+- Support for Conan 2.
+- Support for uclibc (not tested in CI yet).
+- Support for C++14 in addition to C++17.
+- Deprecated `sprintf` usage; transitioned to `snprintf` or `aprintf`.
+- Refactored the bundle cache to support retention of unchanged bundles on disk.
+- Automatic scan for project build options using CMake.
+- Use of upstream `civetweb` dependency instead of embedded sources.
+- Applied attribute format for printf-like functions.
+- Removed the busy loop mechanism from the pubsub admin websocket.
+- Improved cleanup procedures during bundle uninstallation to conform to the OSGi specification.
+- Improved `INSTALL_RPATH` to use `$ORIGIN` during installation.
+- Corrected bundle update behavior when updating bundles from different sources.
+- Enhanced `libcurl` initialization procedures and made `libcurl` optional.
+
+## Fixes
+
+- Numerous minor fixes, especially concerning multi-threading issues and error handling.
+
+# Noteworthy changes for 2.3.0 (2022-07-10)
+
+## New Features
+
+ - Support for Conan package manager
+ - Async api to (un0)register services, track services, track bundles and create/remove components.
+ - C++17 API.
+ - Celix Promises (experimental)
+ - Celix PushStreams (experimental)
+ - C++ Remote Service Admin (experimental)
+ - Refactored LogAdmin
+
+## Improvements
+
+ - Build
+   - multi build type support 
+ - Added celix_ api for
+   - long and string hash map
+   - shell command
+   - logging
+ - Added C++17 api for
+   - BundleContext (service registration, service trackers, use services, bundle trackers)
+   - BundleActivator
+   - Framework
+   - LogHelper
+   - IShellCommand
+   - Filter
+   - Properties
+   - Utils
+ - Remote Services 
+   - Interceptors support
+ - PubSub
+   - Interceptors
+   - Wire protocol service support
+   - Refactored message serialization
+
+## Fixes
+
+ - Too many to mention
+
+# Changes for 2.2.1 (2020-05-10)
+
+## Fixes
+
+- Fixes etcdlib CMake setup to that etcdlib can be built as a separate project
+
+# Noteworthy changes for 2.2.0 (2020-01-06)
 
 ## New features:
 - PubSub TCP (donation)
 - PubSub Avro bin serializer
 - PubSub Websocket (donation)
 - HTTP Admin (donation)
-- Shell Web UI (using HTTP Admin) d
+- Shell Web UI (using HTTP Admin)
  
 ## Improvements
 - CELIX-438: Refactored celix api so that include files and symbols have a _celix "namespace"
@@ -46,7 +195,7 @@ limitations under the License.
 - CELIX-460: Fixed issue with msg not found in pub/sub serializer map due to signed/unsigned difference
 - CELIX-466: Fixed race condition Race condition in adding/removing service listener hooks
 
-# Changes for 2.1.0
+# Noteworthy changes for 2.1.0 (2018-01-24)
 
 ## New Features:
 -  CELIX-408: Adds support for generating runtime shell scripts so that multiple Celix containers and other executable can be run with a single command.
@@ -81,7 +230,7 @@ limitations under the License.
 -  CELIX-387: Fixes an issue with the travis build and OSX
 -  CELIX-386: Fixes an issue with the C++ dependency manager and register multiple C++ services.
 
-# Changes for 2.0.0
+# Changes for 2.0.0 (2016-10-26)
 
 ## New Features
 - CELIX-77 Configuration Admin Implementation

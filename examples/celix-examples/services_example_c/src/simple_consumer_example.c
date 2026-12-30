@@ -22,7 +22,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <celix_api.h>
+#include <celix_bundle_activator.h>
+#include <celix_compiler.h>
 
 #include "example_calc.h"
 
@@ -33,17 +34,17 @@ typedef struct activator_data {
 } activator_data_t;
 
 
-static void addSvc(activator_data_t *data __attribute__((unused)), example_calc_t *calc) {
+static void addSvc(activator_data_t *data CELIX_UNUSED, example_calc_t *calc) {
     int result = calc->calc(calc->handle, 2);
     printf("Added calc service, result is %i\n", result);
 }
 
-static void removeSvc(activator_data_t *data __attribute__((unused)), example_calc_t *calc) {
+static void removeSvc(activator_data_t *data CELIX_UNUSED, example_calc_t *calc) {
     int result = calc->calc(calc->handle, 3);
     printf("Removing calc service, result is %i\n", result);
 }
 
-static void useCalc(activator_data_t *data __attribute__((unused)), example_calc_t *calc) {
+static void useCalc(activator_data_t *data CELIX_UNUSED, example_calc_t *calc) {
     int result = calc->calc(calc->handle, 2);
     printf("Called highest ranking service. Result is %i\n", result);
 }
@@ -53,7 +54,12 @@ static celix_status_t activator_start(activator_data_t *data, celix_bundle_conte
     data->trkId = -1L;
 
     printf("Starting service tracker\n");
-    data->trkId = celix_bundleContext_trackServices(data->ctx, EXAMPLE_CALC_NAME, data, (void*)addSvc, (void*)removeSvc);
+    celix_service_tracking_options_t opts = CELIX_EMPTY_SERVICE_TRACKING_OPTIONS;
+    opts.filter.serviceName = EXAMPLE_CALC_NAME;
+    opts.callbackHandle = data;
+    opts.addWithProperties = (void*)addSvc;
+    opts.remove = (void*)removeSvc;
+    data->trkId = celix_bundleContext_trackServicesWithOptions(data->ctx, &opts);
 
     printf("Trying to use calc service\n");
     celix_bundleContext_useService(data->ctx, EXAMPLE_CALC_NAME, data, (void*)useCalc);

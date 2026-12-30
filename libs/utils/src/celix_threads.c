@@ -16,22 +16,21 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-/**
- * celix_threads.c
- *
- *  \date       4 Jun 2014
- *  \author     <a href="mailto:dev@celix.apache.org">Apache Celix Project Team</a>
- *  \copyright  Apache License, Version 2.0
- */
 
 #include <stdlib.h>
 #include <sys/time.h>
 #include <time.h>
-#include "signal.h"
+#include <signal.h>
+
+#include "celix_compiler.h"
 #include "celix_threads.h"
+#include "celix_utils.h"
 
+#ifndef CELIX_UTILS_STATIC_DEFINE
+const celix_thread_t celix_thread_default = {0, 0};
+#endif
 
-celix_status_t celixThread_create(celix_thread_t *new_thread, celix_thread_attr_t *attr, celix_thread_start_t func, void *data) {
+celix_status_t celixThread_create(celix_thread_t *new_thread, const celix_thread_attr_t *attr, celix_thread_start_t func, void *data) {
     celix_status_t status = CELIX_SUCCESS;
 
     if (pthread_create(&(*new_thread).thread, attr, func, data) != 0) {
@@ -44,12 +43,12 @@ celix_status_t celixThread_create(celix_thread_t *new_thread, celix_thread_attr_
     return status;
 }
 
-#if defined(_GNU_SOURCE) && defined(__linux__)
+#if defined(_GNU_SOURCE) && defined(__linux__) && !defined(__UCLIBC__)
 void celixThread_setName(celix_thread_t *thread, const char *threadName) {
     pthread_setname_np(thread->thread, threadName);
 }
 #else
-void celixThread_setName(celix_thread_t *thread __attribute__((unused)), const char *threadName  __attribute__((unused))) {
+void celixThread_setName(celix_thread_t *thread CELIX_UNUSED, const char *threadName  CELIX_UNUSED) {
     //nop
 }
 #endif
@@ -110,6 +109,10 @@ celix_status_t celixThreadMutex_lock(celix_thread_mutex_t *mutex) {
     return pthread_mutex_lock(mutex);
 }
 
+celix_status_t celixThreadMutex_tryLock(celix_thread_mutex_t *mutex) {
+    return pthread_mutex_trylock(mutex);
+}
+
 celix_status_t celixThreadMutex_unlock(celix_thread_mutex_t *mutex) {
     return pthread_mutex_unlock(mutex);
 }
@@ -149,11 +152,10 @@ celix_status_t celixThreadCondition_init(celix_thread_cond_t *condition, celix_t
     return pthread_cond_init(condition, attr);
 #else
     celix_status_t status = CELIX_SUCCESS;
-    if(attr) {
+    if (attr) {
         status = pthread_condattr_setclock(attr, CLOCK_MONOTONIC);
         status = CELIX_DO_IF(status, pthread_cond_init(condition, attr));
-    }
-    else {
+    } else {
         celix_thread_condattr_t condattr;
         (void)pthread_condattr_init(&condattr); // always return 0
         status = pthread_condattr_setclock(&condattr, CLOCK_MONOTONIC);
@@ -181,13 +183,42 @@ celix_status_t celixThreadCondition_timedwaitRelative(celix_thread_cond_t *cond,
 }
 #else
 celix_status_t celixThreadCondition_timedwaitRelative(celix_thread_cond_t *cond, celix_thread_mutex_t *mutex, long seconds, long nanoseconds) {
-    struct timespec time;
-    clock_gettime(CLOCK_MONOTONIC, &time);
-    time.tv_sec += seconds;
-    time.tv_nsec += nanoseconds;
+    double delay = (double)seconds + ((double)nanoseconds / 1000000000);
+    struct timespec time = celixThreadCondition_getDelayedTime(delay);
     return pthread_cond_timedwait(cond, mutex, &time);
 }
 #endif
+
+struct timespec celixThreadCondition_getTime() {
+    return celixThreadCondition_getDelayedTime(0);
+}
+
+struct timespec celixThreadCondition_getDelayedTime(double delayInSeconds) {
+    struct timespec now = celix_gettime(CLOCK_MONOTONIC);
+    if (delayInSeconds == 0) {
+        return now;
+    }
+    return celix_delayedTimespec(&now, delayInSeconds);
+}
+
+celix_status_t
+celixThreadCondition_waitUntil(celix_thread_cond_t* cond, celix_thread_mutex_t* mutex, const struct timespec* absTime) {
+    if (absTime == NULL) {
+        return CELIX_ILLEGAL_ARGUMENT;
+    }
+#if __APPLE__
+    struct timespec now = celix_gettime(CLOCK_MONOTONIC);
+    double diff = celix_difftime(&now, absTime);
+    if (diff <= 0) {
+        return ETIMEDOUT;
+    }
+    long seconds = diff;
+    long nanoseconds = (diff - seconds) * CELIX_NS_IN_SEC;
+    return celixThreadCondition_timedwaitRelative(cond, mutex, seconds, nanoseconds);
+#else
+    return pthread_cond_timedwait(cond, mutex, absTime);
+#endif
+}
 
 celix_status_t celixThreadCondition_broadcast(celix_thread_cond_t *cond) {
     return pthread_cond_broadcast(cond);
@@ -209,8 +240,16 @@ celix_status_t celixThreadRwlock_readLock(celix_thread_rwlock_t *lock) {
     return pthread_rwlock_rdlock(lock);
 }
 
+celix_status_t celixThreadRwlock_tryReadLock(celix_thread_rwlock_t *lock) {
+    return pthread_rwlock_tryrdlock(lock);
+}
+
 celix_status_t celixThreadRwlock_writeLock(celix_thread_rwlock_t *lock) {
     return pthread_rwlock_wrlock(lock);
+}
+
+celix_status_t celixThreadRwlock_tryWriteLock(celix_thread_rwlock_t *lock) {
+    return pthread_rwlock_trywrlock(lock);
 }
 
 celix_status_t celixThreadRwlock_unlock(celix_thread_rwlock_t *lock) {
@@ -227,4 +266,20 @@ celix_status_t celixThreadRwlockAttr_destroy(celix_thread_rwlockattr_t *attr) {
 
 celix_status_t celixThread_once(celix_thread_once_t *once_control, void (*init_routine)(void)) {
     return pthread_once(once_control, init_routine);
+}
+
+celix_status_t celix_tss_create(celix_tss_key_t* key, void (*destroyFunction)(void*)) {
+    return pthread_key_create(key, destroyFunction);
+}
+
+celix_status_t celix_tss_delete(celix_tss_key_t key) {
+    return pthread_key_delete(key);
+}
+
+celix_status_t celix_tss_set(celix_tss_key_t key, void* value) {
+    return pthread_setspecific(key, value);
+}
+
+void* celix_tss_get(celix_tss_key_t key) {
+    return pthread_getspecific(key);
 }

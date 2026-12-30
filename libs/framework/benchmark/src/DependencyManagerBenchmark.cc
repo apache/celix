@@ -17,8 +17,8 @@
  * under the License.
  */
 
-#include <benchmark/benchmark.h>
 #include "celix/FrameworkFactory.h"
+#include <benchmark/benchmark.h>
 
 //note using c++ service for both the C and C++ benchmark, because this should not impact the performance.
 class IService {
@@ -81,12 +81,12 @@ static void createAndDestroyComponentTest(benchmark::State& state, bool cTest) {
 
             auto* dep = celix_dmServiceDependency_create();
             celix_dmServiceDependency_setService(dep, IService::NAME, nullptr, nullptr);
-            celix_dmServiceDependency_setRequired(dep, true);
+            celix_dmServiceDependency_setMinimalCardinality(dep, 1);
             celix_dmComponent_addServiceDependency(cmp, dep);
 
             celix_dependencyManager_addAsync(cMan, cmp);
             celix_dependencyManager_wait(cMan);
-            assert(celix_dmComponent_currentState(cmp) == DM_CMP_STATE_TRACKING_OPTIONAL);
+            assert(celix_dmComponent_currentState(cmp) == CELIX_DM_CMP_STATE_TRACKING_OPTIONAL);
             celix_dependencyManager_removeAllComponents(cMan);
         }
     } else {
@@ -94,7 +94,7 @@ static void createAndDestroyComponentTest(benchmark::State& state, bool cTest) {
             // This code gets timed
             auto& cmp = man->createComponent<TestComponent>();
             cmp.createProvidedService<IService>(IService::NAME);
-            cmp.createServiceDependency<IService>(IService::NAME).setRequired(true);
+            cmp.createServiceDependency<IService>(IService::NAME).setMinimalCardinality(1);
             man->buildAsync();
             man->wait();
             assert(cmp.getState() == ComponentState::TRACKING_OPTIONAL);

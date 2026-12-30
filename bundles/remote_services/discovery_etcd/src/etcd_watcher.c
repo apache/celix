@@ -24,11 +24,10 @@
 
 #include "celix_api.h"
 #include "celix_log_helper.h"
-#include "utils.h"
+#include "celix_utils.h"
 #include "discovery.h"
 #include "discovery_impl.h"
 
-#include <curl/curl.h>
 #include "etcd.h"
 #include "etcd_watcher.h"
 
@@ -90,7 +89,7 @@ static celix_status_t etcdWatcher_getLocalNodePath(celix_bundle_context_t *conte
     if ((etcdWatcher_getRootPath(context, rootPath) != CELIX_SUCCESS)) {
 		status = CELIX_ILLEGAL_STATE;
     }
-	else if (((bundleContext_getProperty(context, OSGI_FRAMEWORK_FRAMEWORK_UUID, &uuid)) != CELIX_SUCCESS) || (!uuid)) {
+	else if (((bundleContext_getProperty(context, CELIX_FRAMEWORK_UUID, &uuid)) != CELIX_SUCCESS) || (!uuid)) {
 		status = CELIX_ILLEGAL_STATE;
 	}
 	else if (rootPath[strlen(rootPath) - 1] == '/') {
@@ -134,7 +133,7 @@ static celix_status_t etcdWatcher_addAlreadyExistingWatchpoints(etcd_watcher_t *
 static celix_status_t etcdWatcher_addOwnFramework(etcd_watcher_t *watcher)
 {
     char localNodePath[MAX_LOCALNODE_LENGTH];
-    char *value;
+    char *value = NULL;
  	char url[MAX_VALUE_LENGTH];
     int modIndex;
     char* endpoints = NULL;
@@ -148,7 +147,7 @@ static celix_status_t etcdWatcher_addOwnFramework(etcd_watcher_t *watcher)
         return status;
     }
 
-	if (endpointDiscoveryServer_getUrl(server, url) != CELIX_SUCCESS) {
+	if (endpointDiscoveryServer_getUrl(server, url, MAX_VALUE_LENGTH) != CELIX_SUCCESS) {
 		snprintf(url, MAX_VALUE_LENGTH, "http://%s:%s/%s", DEFAULT_SERVER_IP, DEFAULT_SERVER_PORT, DEFAULT_SERVER_PATH);
 	}
 
@@ -294,14 +293,18 @@ celix_status_t etcdWatcher_create(discovery_t *discovery, celix_bundle_context_t
 	{
 		(*watcher)->discovery = discovery;
 		(*watcher)->loghelper = &discovery->loghelper;
-		(*watcher)->entries = hashMap_create(utils_stringHash, NULL, utils_stringEquals, NULL);
+		(*watcher)->entries = hashMap_create(
+            (unsigned int (*)(const void*))celix_utils_stringHash,
+            NULL,
+            (int (*)(const void*, const void*))celix_utils_stringEquals,
+            NULL);
         (*watcher)->ttl = DEFAULT_ETCD_TTL;
 	}
 
 	const char* etcd_server = celix_bundleContext_getProperty(context, CFG_ETCD_SERVER_IP, DEFAULT_ETCD_SERVER_IP);
 	long etcd_port = celix_bundleContext_getPropertyAsLong(context, CFG_ETCD_SERVER_PORT, DEFAULT_ETCD_SERVER_PORT);
 
-	(*watcher)->etcdlib = etcdlib_create(etcd_server, (int)etcd_port, CURL_GLOBAL_DEFAULT);
+	(*watcher)->etcdlib = etcdlib_create(etcd_server, (int)etcd_port, ETCDLIB_NO_CURL_INITIALIZATION);
 	celix_status_t status = CELIX_SUCCESS;
 	if ((*watcher)->etcdlib == NULL) {
 		status = CELIX_BUNDLE_EXCEPTION;
@@ -353,4 +356,3 @@ celix_status_t etcdWatcher_destroy(etcd_watcher_t *watcher) {
 
 	return status;
 }
-

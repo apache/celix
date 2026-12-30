@@ -15,48 +15,98 @@
 # specific language governing permissions and limitations
 # under the License.
 
-find_package(ZLIB REQUIRED)
-find_package(UUID REQUIRED)
-find_package(CURL REQUIRED)
+celix_subproject(FRAMEWORK "Option to build the Celix Framework" ON)
+if (FRAMEWORK)
+    find_package(libuuid REQUIRED)
+    option(FRAMEWORK_CURLINIT "Do CURL initialization in framework" ON)
+    if (FRAMEWORK_CURLINIT)
+        find_package(CURL REQUIRED)
+    endif ()
+    set(FRAMEWORK_SRC
+            src/bundle.c src/celix_bundle_archive.c src/celix_bundle_cache.c
+            src/bundle_context.c
+            src/framework.c
+            src/module.c
+            src/service_reference.c src/service_registration.c
+            src/service_registry.c src/service_tracker.c src/service_tracker_customizer.c
+            src/celix_log.c src/celix_launcher.c
+            src/celix_framework_factory.c
+            src/dm_dependency_manager_impl.c src/dm_component_impl.c
+            src/dm_service_dependency.c src/celix_libloader.c
+            src/framework_bundle_lifecycle_handler.c
+            src/celix_bundle_state.c
+            src/celix_framework_utils.c
+            src/celix_scheduled_event.c
+            src/celix_framework_bundle.c
+            src/celix_bundle_manifest.c
+            )
+    add_library(framework SHARED ${FRAMEWORK_SRC})
 
-set(CMAKE_CXX_STANDARD 11) #Note that the Celix framework C++ (header only) library uses C++11 only
+    set_target_properties(framework
+            PROPERTIES
+            "VERSION" "${CELIX_MAJOR}.${CELIX_MINOR}.${CELIX_MICRO}"
+            "SOVERSION" ${CELIX_MAJOR}
+            OUTPUT_NAME "celix_framework")
+    celix_target_hide_symbols(framework)
+    target_include_directories(framework PUBLIC
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_LIST_DIR}/include>
+            )
+    target_include_directories(framework PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include_deprecated)
+    target_compile_options(framework PRIVATE -DUSE_FILE32API)
+    target_compile_options(framework PRIVATE -Wno-deprecated-declarations) #note part of the api is deprecated, ignore this warning on own api
+    target_compile_options(framework PRIVATE -DCELIX_FRAMEWORK_VERSION="${CELIX_MAJOR}.${CELIX_MINOR}.${CELIX_MICRO}")
+    if (NOT FRAMEWORK_CURLINIT)
+        target_compile_definitions(framework PRIVATE CELIX_NO_CURLINIT)
+    endif ()
+    target_link_libraries(framework PUBLIC Celix::utils ${CELIX_OPTIONAL_EXTRA_LIBS})
 
-set(SOURCES
-        src/attribute.c src/bundle.c src/bundle_archive.c src/bundle_cache.c
-        src/bundle_context.c src/bundle_revision.c src/capability.c src/celix_errorcodes.c
-        src/framework.c src/manifest.c src/ioapi.c
-        src/manifest_parser.c src/miniunz.c src/module.c
-        src/requirement.c src/resolver.c src/service_reference.c src/service_registration.c
-        src/service_registry.c src/service_tracker.c src/service_tracker_customizer.c
-        src/unzip.c src/wire.c
-        src/celix_log.c src/celix_launcher.c
-        src/celix_framework_factory.c
-        src/dm_dependency_manager_impl.c src/dm_component_impl.c
-        src/dm_service_dependency.c src/celix_library_loader.c
-        src/framework_bundle_lifecycle_handler.c
-        src/celix_bundle_state.c
-)
-add_library(framework SHARED ${SOURCES})
-set_target_properties(framework PROPERTIES OUTPUT_NAME "celix_framework")
-target_include_directories(framework PUBLIC
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_LIST_DIR}/include>
-        $<INSTALL_INTERFACE:include/celix>
-)
-target_compile_options(framework PRIVATE -DUSE_FILE32API)
-target_compile_options(framework PRIVATE -Wno-deprecated-declarations) #note part of the api is deprecated, ignore this warning on own api
-set_target_properties(framework PROPERTIES "SOVERSION" 2)
+    set(FRAMEWORK_DEPS libuuid::libuuid ${CMAKE_DL_LIBS})
+    if (FRAMEWORK_CURLINIT)
+        set(FRAMEWORK_DEPS ${FRAMEWORK_DEPS} CURL::libcurl)
+    endif ()
 
-target_link_libraries(framework PUBLIC Celix::utils Celix::dfi ${CELIX_OPTIONAL_EXTRA_LIBS})
-target_link_libraries(framework PUBLIC UUID::lib CURL::libcurl ZLIB::ZLIB)
+    target_link_libraries(framework PRIVATE ${FRAMEWORK_DEPS})
 
-install(TARGETS framework EXPORT celix DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT framework)
-install(DIRECTORY include/ DESTINATION include/celix COMPONENT framework)
+    generate_export_header(framework
+            BASE_NAME "CELIX_FRAMEWORK"
+            EXPORT_FILE_NAME "${CMAKE_BINARY_DIR}/celix/gen/includes/framework/celix_framework_export.h")
+    configure_file("${CMAKE_CURRENT_LIST_DIR}/src/celix_framework_version.h.in"
+            "${CMAKE_BINARY_DIR}/celix/gen/includes/framework/celix_framework_version.h")
+    target_include_directories(framework PUBLIC $<BUILD_INTERFACE:${CMAKE_BINARY_DIR}/celix/gen/includes/framework>)
+    celix_deprecated_utils_headers(framework)
 
-#Alias setup to match external usage
-add_library(Celix::framework ALIAS framework)
+    install(TARGETS framework EXPORT celix LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT framework
+            INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/celix/framework)
+    install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/celix/framework COMPONENT framework)
+    install(DIRECTORY ${CMAKE_BINARY_DIR}/celix/gen/includes/framework/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/celix/framework COMPONENT framework)
 
-if (ENABLE_TESTING)
-    add_subdirectory(gtest)
-endif()
+    #TODO #509, remove installation of deprecated headers
+    install(DIRECTORY include_deprecated/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/celix/framework COMPONENT framework)
 
-add_subdirectory(benchmark)
+    #Alias setup to match external usage
+    add_library(Celix::framework ALIAS framework)
+
+    if (ENABLE_TESTING AND EI_TESTS)
+        add_subdirectory(error_injector)
+    endif ()
+    if (ENABLE_TESTING)
+        add_library(framework_cut STATIC ${FRAMEWORK_SRC})
+
+        target_include_directories(framework_cut PUBLIC
+                ${CMAKE_CURRENT_LIST_DIR}/src
+                ${CMAKE_CURRENT_LIST_DIR}/include
+                ${CMAKE_BINARY_DIR}/celix/gen/includes/framework
+                ${CMAKE_CURRENT_LIST_DIR}/include_deprecated
+                )
+        target_compile_options(framework_cut PRIVATE -DUSE_FILE32API)
+        target_compile_options(framework_cut PRIVATE -Wno-deprecated-declarations) #note part of the api is deprecated, ignore this warning on own api
+        if (NOT FRAMEWORK_CURLINIT)
+            target_compile_definitions(framework_cut PRIVATE CELIX_NO_CURLINIT)
+        endif ()
+        target_link_libraries(framework_cut PUBLIC Celix::utils ${CELIX_OPTIONAL_EXTRA_LIBS} ${FRAMEWORK_DEPS})
+        celix_deprecated_utils_headers(framework_cut)
+        add_subdirectory(gtest)
+    endif()
+
+    add_subdirectory(benchmark)
+endif ()

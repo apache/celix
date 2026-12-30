@@ -23,7 +23,7 @@
 #include <service_tracker_customizer.h>
 #include <service_tracker.h>
 
-#include "bundle_activator.h"
+#include "celix_bundle_activator.h"
 #include "bundle_context.h"
 #include "service_registration.h"
 #include "service_reference.h"
@@ -36,7 +36,7 @@
 celix_status_t discovery_endpointAdded(void *handle, endpoint_description_t *endpoint, char *matchedFilter);
 celix_status_t discovery_endpointRemoved(void *handle, endpoint_description_t *endpoint, char *matchedFilter);
 
-celix_status_t bundleActivator_create(celix_bundle_context_t *context, void **out) {
+celix_status_t celix_bundleActivator_create(celix_bundle_context_t *context, void **out) {
     celix_status_t status = CELIX_SUCCESS;
     struct disc_mock_activator *act = calloc(1, sizeof(*act));
     if (act != NULL) {
@@ -44,12 +44,12 @@ celix_status_t bundleActivator_create(celix_bundle_context_t *context, void **ou
         discMockService_create(act, &act->serv);
         act->endpointListener = NULL;
         act->endpointListenerService = NULL;
-        status = arrayList_create(&act->endpointList);
+        act->endpointList = celix_arrayList_create();
     } else {
         status = CELIX_ENOMEM;
     }
 
-    if (status == CELIX_SUCCESS) {
+    if (status == CELIX_SUCCESS && act->endpointList) {
         *out = act;
     } else if (act != NULL) {
         free(act);
@@ -58,7 +58,7 @@ celix_status_t bundleActivator_create(celix_bundle_context_t *context, void **ou
     return CELIX_SUCCESS;
 }
 
-celix_status_t bundleActivator_start(void * userData, celix_bundle_context_t *context) {
+celix_status_t celix_bundleActivator_start(void * userData, celix_bundle_context_t *context) {
     celix_status_t status;
     struct disc_mock_activator * act = userData;
     const char *uuid = NULL;
@@ -66,24 +66,22 @@ celix_status_t bundleActivator_start(void * userData, celix_bundle_context_t *co
     act->reg = NULL;
     status = bundleContext_registerService(context, DISC_MOCK_SERVICE_NAME, act->serv, NULL, &act->reg);
 
-    bundleContext_getProperty(context, OSGI_FRAMEWORK_FRAMEWORK_UUID, &uuid);
+    uuid = celix_bundleContext_getProperty(context, CELIX_FRAMEWORK_UUID, NULL);
 
     if (!uuid) {
         return CELIX_ILLEGAL_STATE;
     }
 
-    size_t len = 11 + strlen(OSGI_FRAMEWORK_OBJECTCLASS) + strlen(OSGI_RSA_ENDPOINT_FRAMEWORK_UUID) + strlen(uuid);
-    char *scope = malloc(len + 1);
-    if (!scope) {
-        return CELIX_ENOMEM;
+    char* scope = NULL;
+    int rc = asprintf(&scope, "(&(%s=*)(%s=%s))", CELIX_FRAMEWORK_SERVICE_NAME, CELIX_RSA_ENDPOINT_FRAMEWORK_UUID, uuid);
+    status = rc < 0 ? CELIX_ENOMEM : CELIX_SUCCESS;
+
+    celix_properties_t *props = NULL;
+    if (status == CELIX_SUCCESS) {
+        props = celix_properties_create();
+        celix_properties_set(props, "DISCOVERY", "true");
+        celix_properties_set(props, (char *) CELIX_RSA_ENDPOINT_LISTENER_SCOPE, scope);
     }
-
-    sprintf(scope, "(&(%s=*)(%s=%s))", OSGI_FRAMEWORK_OBJECTCLASS, OSGI_RSA_ENDPOINT_FRAMEWORK_UUID, uuid);
-    scope[len] = 0;
-
-    celix_properties_t *props = celix_properties_create();
-    celix_properties_set(props, "DISCOVERY", "true");
-    celix_properties_set(props, (char *) OSGI_ENDPOINT_LISTENER_SCOPE, scope);
 
     if (status == CELIX_SUCCESS) {
         endpoint_listener_t *endpointListener = calloc(1, sizeof(struct endpoint_listener));
@@ -93,22 +91,27 @@ celix_status_t bundleActivator_start(void * userData, celix_bundle_context_t *co
             endpointListener->endpointAdded = discovery_endpointAdded;
             endpointListener->endpointRemoved = discovery_endpointRemoved;
 
-            status = bundleContext_registerService(context, (char *) OSGI_ENDPOINT_LISTENER_SERVICE, endpointListener, props, &act->endpointListenerService);
+            status = bundleContext_registerService(context, (char *) CELIX_RSA_ENDPOINT_LISTENER_SERVICE_NAME, endpointListener, props, &act->endpointListenerService);
 
             if (status == CELIX_SUCCESS) {
                 act->endpointListener = endpointListener;
+                props = NULL;
             } else {
                 free(endpointListener);
             }
         }
     }
+
     // We can release the scope, as celix_properties_set makes a copy of the key & value...
     free(scope);
+
+    //if properties are not used in service registration, destroy it.
+    celix_properties_destroy(props);
 
     return status;
 }
 
-celix_status_t bundleActivator_stop(void * userData, celix_bundle_context_t *context) {
+celix_status_t celix_bundleActivator_stop(void * userData, celix_bundle_context_t *context) {
     celix_status_t status;
     struct disc_mock_activator * act = userData;
 
@@ -118,13 +121,13 @@ celix_status_t bundleActivator_stop(void * userData, celix_bundle_context_t *con
     return status;
 }
 
-celix_status_t bundleActivator_destroy(void * userData, celix_bundle_context_t *context) {
+celix_status_t celix_bundleActivator_destroy(void * userData, celix_bundle_context_t *context) {
     struct disc_mock_activator *act = userData;
     if (act != NULL) {
         discMockService_destroy(act->serv);
 
         free(act->endpointListener);
-        arrayList_destroy(act->endpointList);
+        celix_arrayList_destroy(act->endpointList);
         free(act);
     }
     return CELIX_SUCCESS;
@@ -135,7 +138,7 @@ celix_status_t discovery_endpointAdded(void *handle, endpoint_description_t *end
     struct disc_mock_activator *act = handle;
 
     printf("%s\n", __func__);
-    arrayList_add(act->endpointList, endpoint);
+    celix_arrayList_add(act->endpointList, endpoint);
 
     return status;
 }
@@ -144,7 +147,7 @@ celix_status_t discovery_endpointRemoved(void *handle, endpoint_description_t *e
     celix_status_t status  = CELIX_SUCCESS;
     struct disc_mock_activator *act = handle;
     printf("%s\n", __func__);
-    arrayList_removeElement(act->endpointList, endpoint);
+    celix_arrayList_remove(act->endpointList, endpoint);
 
     return status;
 }

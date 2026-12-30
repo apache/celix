@@ -29,18 +29,18 @@
 #include <string.h>
 
 #include "celix_constants.h"
-#include "bundle_activator.h"
+#include "celix_bundle_activator.h"
 #include "service_tracker.h"
 #include "service_registration.h"
 
 #include "topology_manager.h"
 #include "endpoint_listener.h"
 #include "remote_constants.h"
+#include "remote_service_admin.h"
 #include "listener_hook_service.h"
 #include "celix_log_helper.h"
 #include "scope.h"
 #include "tm_scope.h"
-#include "topology_manager.h"
 
 struct activator {
 	celix_bundle_context_t *context;
@@ -68,7 +68,7 @@ static celix_status_t bundleActivator_createEPLTracker(struct activator *activat
 static celix_status_t bundleActivator_createRSATracker(struct activator *activator, service_tracker_t **tracker);
 static celix_status_t bundleActivator_createExportedServicesTracker(struct activator *activator, service_tracker_t **tracker);
 
-celix_status_t bundleActivator_create(celix_bundle_context_t *context, void **userData) {
+celix_status_t celix_bundleActivator_create(celix_bundle_context_t *context, void **userData) {
 	celix_status_t status = CELIX_SUCCESS;
 	struct activator *activator = NULL;
 	void *scope;
@@ -118,7 +118,7 @@ celix_status_t bundleActivator_create(celix_bundle_context_t *context, void **us
 	}
 
 	if(status != CELIX_SUCCESS){
-		bundleActivator_destroy(activator,context);
+        celix_bundleActivator_destroy(activator,context);
 	}
 
 	return status;
@@ -130,7 +130,7 @@ static celix_status_t bundleActivator_createEPLTracker(struct activator *activat
 	status = serviceTrackerCustomizer_create(activator->manager, topologyManager_endpointListenerAdding, topologyManager_endpointListenerAdded, topologyManager_endpointListenerModified,
 			topologyManager_endpointListenerRemoved, &customizer);
 	if (status == CELIX_SUCCESS) {
-		status = serviceTracker_create(activator->context, (char *) OSGI_ENDPOINT_LISTENER_SERVICE, customizer, tracker);
+		status = serviceTracker_create(activator->context, (char *) CELIX_RSA_ENDPOINT_LISTENER_SERVICE_NAME, customizer, tracker);
 	}
 	return status;
 }
@@ -140,7 +140,7 @@ static celix_status_t bundleActivator_createRSATracker(struct activator *activat
 	service_tracker_customizer_t *customizer = NULL;
 	status = serviceTrackerCustomizer_create(activator->manager, topologyManager_rsaAdding, topologyManager_rsaAdded, topologyManager_rsaModified, topologyManager_rsaRemoved, &customizer);
 	if (status == CELIX_SUCCESS) {
-		status = serviceTracker_create(activator->context, OSGI_RSA_REMOTE_SERVICE_ADMIN, customizer, tracker);
+		status = serviceTracker_create(activator->context, CELIX_RSA_REMOTE_SERVICE_ADMIN, customizer, tracker);
 	}
 	return status;
 }
@@ -150,12 +150,12 @@ static celix_status_t bundleActivator_createExportedServicesTracker(struct activ
     service_tracker_customizer_t *customizer = NULL;
     status = serviceTrackerCustomizer_create(activator->manager, NULL, topologyManager_addExportedService, NULL, topologyManager_removeExportedService, &customizer);
     if (status == CELIX_SUCCESS) {
-        status = serviceTracker_createWithFilter(activator->context, "(service.exported.interfaces=*)", customizer, tracker);
+        status = serviceTracker_createWithFilter(activator->context, "(&(objectClass=*)(service.exported.interfaces=*))", customizer, tracker);
     }
     return status;
 }
 
-celix_status_t bundleActivator_start(void * userData, celix_bundle_context_t *context) {
+celix_status_t celix_bundleActivator_start(void * userData, celix_bundle_context_t *context) {
 	celix_status_t status;
 	struct activator *activator = userData;
 
@@ -166,29 +166,31 @@ celix_status_t bundleActivator_start(void * userData, celix_bundle_context_t *co
 	activator->endpointListener = endpointListener;
 
 	const char *uuid = NULL;
-	status = bundleContext_getProperty(activator->context, OSGI_FRAMEWORK_FRAMEWORK_UUID, &uuid);
+	status = bundleContext_getProperty(activator->context, CELIX_FRAMEWORK_UUID, &uuid);
 	if (!uuid) {
 		celix_logHelper_log(activator->celix_logHelper, CELIX_LOG_LEVEL_ERROR, "TOPOLOGY_MANAGER: no framework UUID defined?!");
 		return CELIX_ILLEGAL_STATE;
 	}
 
-	size_t len = 14 + strlen(OSGI_FRAMEWORK_OBJECTCLASS) + strlen(OSGI_RSA_ENDPOINT_FRAMEWORK_UUID) + strlen(uuid);
+	size_t len = 14 + strlen(CELIX_FRAMEWORK_SERVICE_NAME) + strlen(CELIX_RSA_ENDPOINT_FRAMEWORK_UUID) + strlen(uuid);
 	char *scope = malloc(len);
 	if (!scope) {
 		return CELIX_ENOMEM;
 	}
 
-	snprintf(scope, len, "(&(%s=*)(!(%s=%s)))", OSGI_FRAMEWORK_OBJECTCLASS, OSGI_RSA_ENDPOINT_FRAMEWORK_UUID, uuid);
+	snprintf(scope, len, "(&(%s=*)(!(%s=%s)))", CELIX_FRAMEWORK_SERVICE_NAME, CELIX_RSA_ENDPOINT_FRAMEWORK_UUID, uuid);
 
 	celix_logHelper_log(activator->celix_logHelper, CELIX_LOG_LEVEL_INFO, "TOPOLOGY_MANAGER: endpoint listener scope is %s", scope);
 
 	celix_properties_t *props = celix_properties_create();
-	celix_properties_set(props, (char *) OSGI_ENDPOINT_LISTENER_SCOPE, scope);
+	// topology manager should ingore itself endpoint listener service
+	celix_properties_set(props, "TOPOLOGY_MANAGER", "true");
+	celix_properties_set(props, (char *) CELIX_RSA_ENDPOINT_LISTENER_SCOPE, scope);
 
 	// We can release the scope, as celix_properties_set makes a copy of the key & value...
 	free(scope);
 
-	bundleContext_registerService(context, (char *) OSGI_ENDPOINT_LISTENER_SERVICE, endpointListener, props, &activator->endpointListenerService);
+	bundleContext_registerService(context, (char *) CELIX_RSA_ENDPOINT_LISTENER_SERVICE_NAME, endpointListener, props, &activator->endpointListenerService);
 
 	listener_hook_service_pt hookService = malloc(sizeof(*hookService));
 	hookService->handle = activator->manager;
@@ -215,7 +217,7 @@ celix_status_t bundleActivator_start(void * userData, celix_bundle_context_t *co
 	return status;
 }
 
-celix_status_t bundleActivator_stop(void * userData, celix_bundle_context_t *context) {
+celix_status_t celix_bundleActivator_stop(void * userData, celix_bundle_context_t *context) {
 	celix_status_t status = CELIX_SUCCESS;
 	struct activator *activator = userData;
 
@@ -234,17 +236,18 @@ celix_status_t bundleActivator_stop(void * userData, celix_bundle_context_t *con
 	serviceRegistration_unregister(activator->hook);
 	free(activator->hookService);
 
+
+	topologyManager_closeImports(activator->manager);
 	serviceRegistration_unregister(activator->endpointListenerService);
 	free(activator->endpointListener);
 
 	serviceRegistration_unregister(activator->scopeReg);
 
-	topologyManager_closeImports(activator->manager);
 
 	return status;
 }
 
-celix_status_t bundleActivator_destroy(void * userData, celix_bundle_context_t *context) {
+celix_status_t celix_bundleActivator_destroy(void * userData, celix_bundle_context_t *context) {
 	celix_status_t status = CELIX_SUCCESS;
 
 	struct activator *activator = userData;

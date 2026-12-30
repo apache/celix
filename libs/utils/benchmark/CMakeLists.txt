@@ -15,20 +15,29 @@
 # specific language governing permissions and limitations
 # under the License.
 
-set(UTILS_BENCHMARK_DEFAULT "OFF")
-find_package(benchmark QUIET)
-if (benchmark_FOUND)
-    set(UTILS_BENCHMARK_DEFAULT "ON")
-endif ()
-
-celix_subproject(UTILS_BENCHMARK "Option to enable Celix framework benchmark" ${UTILS_BENCHMARK_DEFAULT})
-if (UTILS_BENCHMARK)
+if (ENABLE_BENCHMARKING)
     find_package(benchmark REQUIRED)
 
-    add_executable(celix_utils_benchmark
+    add_executable(celix_string_hashmap_benchmark
             src/BenchmarkMain.cc
             src/StringHashmapBenchmark.cc
+    )
+    target_link_libraries(celix_string_hashmap_benchmark PRIVATE Celix::utils benchmark::benchmark)
+    target_compile_options(celix_string_hashmap_benchmark PRIVATE -Wno-unused-function)
+    celix_deprecated_utils_headers(celix_string_hashmap_benchmark)
+
+    add_executable(celix_long_hashmap_benchmark
+            src/BenchmarkMain.cc
             src/LongHashmapBenchmark.cc
     )
-    target_link_libraries(celix_utils_benchmark PRIVATE Celix::utils benchmark::benchmark)
+    target_link_libraries(celix_long_hashmap_benchmark PRIVATE Celix::utils benchmark::benchmark)
+    target_compile_options(celix_long_hashmap_benchmark PRIVATE -Wno-unused-function)
+    celix_deprecated_utils_headers(celix_long_hashmap_benchmark)
+
+    add_executable(celix_filter_benchmark
+            src/BenchmarkMain.cc
+            src/FilterBenchmark.cc
+    )
+    target_link_libraries(celix_filter_benchmark PRIVATE Celix::utils benchmark::benchmark)
+    target_compile_options(celix_filter_benchmark PRIVATE -Wno-unused-function)
 endif ()

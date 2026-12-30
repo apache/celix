@@ -18,66 +18,13 @@
 
 add_subdirectory(calculator_api)
 add_subdirectory(calculator_service)
-add_subdirectory(calculator_shell)
+
+if (BUILD_SHELL)
+    add_subdirectory(calculator_shell)
+endif ()
 
 add_subdirectory(remote_example_api)
 add_subdirectory(remote_example_service)
 
 add_subdirectory(interceptors)
 
-
-#    TODO refactor shm remote service admin to use dfi
-#    if (BUILD_RSA_REMOTE_SERVICE_ADMIN_SHM AND BUILD_RSA_DISCOVERY_SHM)
-#        add_celix_container(remote-services-shm
-#            NAME "server"
-#            GROUP "remote-services/remote-services-shm"
-#            BUNDLES discovery_shm topology_manager remote_service_admin_shm calculator shell shell_tui log_service log_writer
-#        )
-#        celix_container_bundles_dir(remote-services-shm DIR_NAME "endpoints"
-#            BUNDLES org.apache.celix.calc.api.Calculator_endpoint
-#        )
-#
-#        add_celix_container(remote-services-shm-client
-#            NAME "client"
-#            GROUP "remote-services/remote-services-shm"
-#            BUNDLES topology_manager remote_service_admin_shm shell shell_tui log_service log_writer calculator_shell discovery_shm
-#        )
-#        celix_container_bundles_dir(remote-services-shm-client DIR_NAME "endpoints"
-#            BUNDLES org.apache.celix.calc.api.Calculator_proxy
-#        )
-#    endif ()
-
-
-if (BUILD_RSA_DISCOVERY_ETCD AND BUILD_RSA_REMOTE_SERVICE_ADMIN_DFI)
-    add_celix_container(remote-services-dfi
-        NAME "server"
-        GROUP "remote-services/remote-services-dfi"
-        BUNDLES
-            Celix::rsa_discovery_etcd
-            Celix::rsa_topology_manager
-            Celix::rsa_dfi
-            Celix::shell
-            Celix::shell_tui
-            Celix::log_admin
-
-            celix_remote_interceptors_example
-            calculator
-        PROPERTIES
-            RSA_PORT=18888
-    )
-
-    add_celix_container(remote-services-dfi-client
-        NAME "client"
-        GROUP "remote-services/remote-services-dfi"
-        BUNDLES
-            Celix::rsa_topology_manager
-            Celix::rsa_dfi Celix::shell
-            Celix::shell_tui
-            Celix::log_admin
-            Celix::rsa_discovery_etcd
-            celix_remote_interceptors_example
-            calculator_shell
-        PROPERTIES
-            RSA_PORT=28888
-    )
-endif ()

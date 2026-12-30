@@ -22,7 +22,8 @@
 #include <stdlib.h>
 
 #include "example_calc.h"
-#include <celix_api.h>
+#include <celix_bundle_activator.h>
+#include <celix_compiler.h>
 
 
 typedef struct activator_data {
@@ -36,7 +37,7 @@ typedef struct activator_data {
 } activator_data_t;
 
 
-static int calc(void *handle __attribute__((unused)), int input) {
+static int calc(void *handle CELIX_UNUSED, int input) {
     return 42 * input;
 }
 
@@ -64,7 +65,7 @@ void * run(void *handle) {
     while (isRunning(data)) {
         if (up) {
             celix_properties_t *props = celix_properties_create();
-            celix_properties_setLong(props, OSGI_FRAMEWORK_SERVICE_RANKING, rand());
+            celix_properties_setLong(props, CELIX_FRAMEWORK_SERVICE_RANKING, rand());
             data->svcIds[i++] = celix_bundleContext_registerService(data->ctx, &data->svc, EXAMPLE_CALC_NAME, props);
         } else { //down
             celix_bundleContext_unregisterService(data->ctx, data->svcIds[i]);
@@ -104,7 +105,7 @@ static celix_status_t activator_start(activator_data_t *data, celix_bundle_conte
     return CELIX_SUCCESS;
 }
 
-static celix_status_t activator_stop(activator_data_t *data, celix_bundle_context_t *ctx __attribute__((unused))) {
+static celix_status_t activator_stop(activator_data_t *data, celix_bundle_context_t *ctx CELIX_UNUSED) {
     setRunning(data, false);
     pthread_join(data->thread, NULL);
     pthread_mutex_destroy(&data->mutex);

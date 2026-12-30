@@ -20,9 +20,8 @@
 #ifndef CELIX_DM_INFO_H_
 #define CELIX_DM_INFO_H_
 
-
-
 #include <stdbool.h>
+
 #include "celix_array_list.h"
 #include "celix_properties.h"
 
@@ -43,19 +42,22 @@ struct celix_dm_service_dependency_info_struct {
     char *serviceName;
     char *filter;
     char *versionRange;
+    size_t count;
+    size_t minimalCardinality;
     bool available;
     bool required;
-    size_t count;
 };
 typedef struct celix_dm_service_dependency_info_struct *dm_service_dependency_info_pt;  //deprecated
 typedef struct celix_dm_service_dependency_info_struct dm_service_dependency_info_t;  //deprecated
 typedef struct celix_dm_service_dependency_info_struct celix_dm_service_dependency_info_t;
 
 struct celix_dm_component_info_struct {
-    char id[64];
-    char name[128];
-    bool active;
+    long bundleId;
+    char* bundleSymbolicName;
+    char* id;
+    char* name;
     char* state;
+    bool active;
     size_t nrOfTimesStarted;
     size_t nrOfTimesResumed;
     celix_array_list_t *interfaces;   // type dm_interface_info_t*

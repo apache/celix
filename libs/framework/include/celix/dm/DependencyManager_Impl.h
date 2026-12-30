@@ -174,10 +174,8 @@ static celix::dm::DependencyManagerInfo createDepManInfoFromC(celix_dependency_m
             auto* cIntInfo = static_cast<dm_interface_info_t*>(celix_arrayList_get(cCmpInfo->interfaces, k));
             celix::dm::InterfaceInfo intInfo{};
             intInfo.serviceName = std::string{cIntInfo->name};
-            const char* key;
-            CELIX_PROPERTIES_FOR_EACH(cIntInfo->properties, key) {
-                const char* val =celix_properties_get(cIntInfo->properties, key, nullptr);
-                intInfo.properties[std::string{key}] = std::string{val};
+            CELIX_PROPERTIES_ITERATE(cIntInfo->properties, iter) {
+                intInfo.properties[std::string{iter.key}] = std::string{iter.entry.value};
             }
             cmpInfo.interfacesInfo.emplace_back(std::move(intInfo));
         }
@@ -190,6 +188,7 @@ static celix::dm::DependencyManagerInfo createDepManInfoFromC(celix_dependency_m
             depInfo.versionRange = std::string{cDepInfo->versionRange == nullptr ? "" : cDepInfo->versionRange};
             depInfo.isAvailable = cDepInfo->available;
             depInfo.isRequired = cDepInfo->required;
+            depInfo.minimalCardinality = cDepInfo->minimalCardinality;
             depInfo.nrOfTrackedServices = cDepInfo->count;
             cmpInfo.dependenciesInfo.emplace_back(std::move(depInfo));
         }
@@ -201,11 +200,14 @@ static celix::dm::DependencyManagerInfo createDepManInfoFromC(celix_dependency_m
 
 inline celix::dm::DependencyManagerInfo DependencyManager::getInfo() const {
     auto* cInfo = celix_dependencyManager_createInfo(cDependencyManager(), celix_bundleContext_getBundleId(context.get()));
-    auto result = createDepManInfoFromC(cInfo);
-    celix_dependencyManager_destroyInfo(cDependencyManager(), cInfo);
-    return result;
+    if (cInfo) {
+        auto result = createDepManInfoFromC(cInfo);
+        celix_dependencyManager_destroyInfo(cDependencyManager(), cInfo);
+        return result;
+    } else {
+        return {};
+    }
 }
-
 
 inline std::vector<celix::dm::DependencyManagerInfo> DependencyManager::getInfos() const {
     std::vector<celix::dm::DependencyManagerInfo> result{};
@@ -216,4 +218,15 @@ inline std::vector<celix::dm::DependencyManagerInfo> DependencyManager::getInfos
     }
     celix_dependencyManager_destroyInfos(cDependencyManager(), cInfos);
     return result;
+}
+
+std::ostream& celix::dm::operator<<(std::ostream &out, const DependencyManager &mng) {
+    char* buf = nullptr;
+    size_t bufSize = 0;
+    FILE* stream = open_memstream(&buf, &bufSize);
+    celix_dependencyManager_printInfo(mng.cDepMan.get(), true, true, stream);
+    fclose(stream);
+    out << buf;
+    free(buf);
+    return out;
 }

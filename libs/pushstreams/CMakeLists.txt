@@ -15,15 +15,16 @@
 # specific language governing permissions and limitations
 # under the License.
 
-set(PUSHSTREAMS_DEFAULT_ON ${CELIX_CXX})
+set(PUSHSTREAMS_DEFAULT_ON ${CELIX_CXX17})
 celix_subproject(PUSHSTREAMS "Option to build the PushStreams library" ${PUSHSTREAMS_DEFAULT_ON})
 
 if (PUSHSTREAMS)
+    set(CMAKE_CXX_STANDARD 17)
+    set(THREADS_PREFER_PTHREAD_FLAG ON)
     find_package(Threads)
     add_library(PushStreams INTERFACE)
     target_include_directories(PushStreams INTERFACE
         $<BUILD_INTERFACE:${CMAKE_CURRENT_LIST_DIR}/api>
-        $<INSTALL_INTERFACE:include/celix/pushstreams>
     )
     target_link_libraries(PushStreams INTERFACE Threads::Threads)
     target_link_libraries(PushStreams INTERFACE Celix::Promises)
@@ -37,6 +38,7 @@ if (PUSHSTREAMS)
         add_subdirectory(gtest)
     endif()
 
-    install(TARGETS PushStreams EXPORT celix DESTINATION ${CMAKE_INSTALL_LIBDIR})
-    install(DIRECTORY api/ DESTINATION include/celix/pushstreams)
+    install(TARGETS PushStreams EXPORT celix DESTINATION ${CMAKE_INSTALL_LIBDIR}
+            INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/celix/pushstreams)
+    install(DIRECTORY api/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/celix/pushstreams)
 endif ()

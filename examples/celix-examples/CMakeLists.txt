@@ -16,10 +16,11 @@
 # under the License.
 
 if (COMMAND celix_subproject)
-    celix_subproject(EXAMPLES "Option to enable building the Examples" ON DEPS FRAMEWORK LAUNCHER SHELL_TUI LOG_SERVICE LOG_WRITER)
+    celix_subproject(EXAMPLES "Option to enable building the Examples" ON)
 else ()
     set(EXAMPLES true) #celix_subproject is only available in the celix project -> using examples dir in other project is also supported
-    option(CELIX_CXX ON)
+    option(CELIX_CXX14 "Build C++14 libraries and bundles." ON)
+    option(CELIX_CXX17 "Build C++17 libraries and bundles." ON)
 endif ()
 if (EXAMPLES)
     add_definitions(-DADD_CELIX_DEPRECATED_WARNING) #ensure that no deprecated api is used in the examples
@@ -27,23 +28,22 @@ if (EXAMPLES)
     add_subdirectory(hello_world_c)
     add_subdirectory(dm_example)
     add_subdirectory(services_example_c)
+    add_subdirectory(readme_c_examples)
 
-    if (CELIX_CXX)
+    if (CELIX_CXX14)
         add_subdirectory(hello_world_cxx)
         add_subdirectory(dm_example_cxx)
         add_subdirectory(services_example_cxx)
-        add_subdirectory(readme_cxx_examples)
         add_subdirectory(dependency_manager_example_cxx)
     endif ()
-
-    #TODO refactor export_import
-    #add_subdirectory(export_import)
+    if (CELIX_CXX14)
+        add_subdirectory(readme_cxx_examples)
+    endif ()
 
     add_subdirectory(http_example)
-    add_subdirectory(embedding)
     add_subdirectory(track_tracker_example)
     add_subdirectory(log_service_example)
-
     add_subdirectory(bundle_with_private_lib)
+    add_subdirectory(bundles_copy_example)
 
 endif(EXAMPLES)

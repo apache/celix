@@ -17,398 +17,550 @@
  * under the License.
  */
 
-#include <stdio.h>
-#include <string.h>
-#include <stdlib.h>
-#include <ctype.h>
 #include <assert.h>
-#include <utils.h>
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <celix_utils.h>
 
-#include "celix_filter.h"
-#include "filter.h"
+#include "celix_convert_utils.h"
+#include "celix_err.h"
 #include "celix_errno.h"
+#include "celix_filter.h"
+#include "celix_stdio_cleanup.h"
+#include "celix_stdlib_cleanup.h"
+#include "celix_version.h"
 
-static void filter_skipWhiteSpace(char* filterString, int* pos);
-static celix_filter_t * filter_parseFilter(char* filterString, int* pos);
-static celix_filter_t * filter_parseFilterComp(char* filterString, int* pos);
-static celix_filter_t * filter_parseAndOrOr(char* filterString, celix_filter_operand_t andOrOr, int* pos);
-static celix_filter_t * filter_parseNot(char* filterString, int* pos);
-static celix_filter_t * filter_parseItem(char* filterString, int* pos);
-static char * filter_parseAttr(char* filterString, int* pos);
-static char * filter_parseValue(char* filterString, int* pos);
-static celix_array_list_t* filter_parseSubstring(char* filterString, int* pos);
+// ignoring clang-tidy recursion warnings for this file, because filter uses recursion
+// NOLINTBEGIN(misc-no-recursion)
 
-static celix_status_t filter_compare(const celix_filter_t* filter, const char *propertyValue, bool *result);
+struct celix_filter_internal {
+    bool convertedToLong;
+    long longValue;
 
-static void filter_skipWhiteSpace(char * filterString, int * pos) {
-    int length;
-    for (length = strlen(filterString); (*pos < length) && isspace(filterString[*pos]);) {
+    bool convertedToDouble;
+    double doubleValue;
+
+    bool convertedToBool;
+    bool boolValue;
+
+    bool convertedToVersion;
+    celix_version_t* versionValue;
+};
+
+static void celix_filter_skipWhiteSpace(const char* filterString, int* pos);
+static celix_filter_t* celix_filter_parseFilter(const char* filterString, int* pos);
+static celix_filter_t* celix_filter_parseFilterNode(const char* filterString, int* pos);
+static celix_filter_t* celix_filter_parseAndOrOr(const char* filterString, celix_filter_operand_t andOrOr, int* pos);
+static celix_filter_t* celix_filter_parseNot(const char* filterString, int* pos);
+static celix_filter_t* celix_filter_parseItem(const char* filterString, int* pos);
+static char* celix_filter_parseAttributeOrValue(const char* filterString, int* pos, bool parseAttribute);
+static celix_array_list_t* celix_filter_parseSubstring(const char* filterString, int* pos);
+static bool celix_filter_isSubString(const char* filterString, int startPos);
+static bool celix_filter_isNextNonWhiteSpaceChar(const char* filterString, int pos, char c);
+
+static void celix_filter_skipWhiteSpace(const char* filterString, int* pos) {
+    for (; filterString[*pos] != '\0' && isspace(filterString[*pos]);) {
         (*pos)++;
     }
 }
 
-celix_filter_t * filter_create(const char* filterString) {
-    return celix_filter_create(filterString);
+static bool celix_filter_isNextNonWhiteSpaceChar(const char* filterString, int pos, char c) {
+    for (int i = pos; filterString[i] != '\0'; i++) {
+        if (!isspace(filterString[i])) {
+            return filterString[i] == c;
+        }
+    }
+    return false;
 }
 
-void filter_destroy(celix_filter_t * filter) {
-    return celix_filter_destroy(filter);
-}
+celix_filter_t* filter_create(const char* filterString) { return celix_filter_create(filterString); }
 
-static celix_filter_t * filter_parseFilter(char * filterString, int * pos) {
-    celix_filter_t * filter;
-    filter_skipWhiteSpace(filterString, pos);
-    if (filterString[*pos] == '\0') {
-        //empty filter
-        fprintf(stderr, "Filter Error: Cannot create LDAP filter from an empty string.\n");
-        return NULL;
-    } else if (filterString[*pos] != '(') {
-        fprintf(stderr, "Filter Error: Missing '(' in filter string '%s'.\n", filterString);
+void filter_destroy(celix_filter_t* filter) { return celix_filter_destroy(filter); }
+
+static celix_filter_t* celix_filter_parseFilter(const char* filterString, int* pos) {
+    celix_filter_skipWhiteSpace(filterString, pos);
+    if (filterString[*pos] != '(') {
+        celix_err_pushf("Filter Error: Missing '(' in filter string '%s'.", filterString);
         return NULL;
     }
-    (*pos)++; //eat '('
+    (*pos)++; // eat '('
 
-    filter = filter_parseFilterComp(filterString, pos);
+    celix_autoptr(celix_filter_t) filter = celix_filter_parseFilterNode(filterString, pos);
+    if (!filter) {
+        return NULL;
+    }
 
-    filter_skipWhiteSpace(filterString, pos);
+    celix_filter_skipWhiteSpace(filterString, pos);
 
     if (filterString[*pos] != ')') {
-        fprintf(stderr, "Filter Error: Missing ')' in filter string '%s'.\n", filterString);
-        if(filter!=NULL){
-            filter_destroy(filter);
-        }
+        celix_err_pushf("Filter Error: Missing ')' in filter string '%s'.", filterString);
         return NULL;
     }
-    (*pos)++; //eat ')'
-    filter_skipWhiteSpace(filterString, pos);
+    (*pos)++; // eat ')'
+    celix_filter_skipWhiteSpace(filterString, pos);
 
-    return filter;
+    return celix_steal_ptr(filter);
 }
 
-static celix_filter_t * filter_parseFilterComp(char * filterString, int * pos) {
+static celix_filter_t* celix_filter_parseFilterNode(const char* filterString, int* pos) {
     char c;
-    filter_skipWhiteSpace(filterString, pos);
+    celix_filter_skipWhiteSpace(filterString, pos);
 
     c = filterString[*pos];
 
     switch (c) {
-        case '&': {
-            (*pos)++;
-            return filter_parseAndOrOr(filterString, CELIX_FILTER_OPERAND_AND, pos);
-        }
-        case '|': {
-            (*pos)++;
-            return filter_parseAndOrOr(filterString, CELIX_FILTER_OPERAND_OR, pos);
-        }
-        case '!': {
-            (*pos)++;
-            return filter_parseNot(filterString, pos);
-        }
-    }
-    return filter_parseItem(filterString, pos);
-}
-
-static celix_filter_t * filter_parseAndOrOr(char * filterString, celix_filter_operand_t andOrOr, int * pos) {
-
-    filter_skipWhiteSpace(filterString, pos);
-    bool failure = false;
-
-    if (filterString[*pos] != '(') {
-        fprintf(stderr, "Filter Error: Missing '('.\n");
-        return NULL;
-    }
-
-    celix_array_list_t *children = celix_arrayList_create();
-    while(filterString[*pos] == '(') {
-        celix_filter_t * child = filter_parseFilter(filterString, pos);
-        if(child == NULL) {
-            failure = true;
-            break;
-        }
-        celix_arrayList_add(children, child);
-    }
-
-    if(failure == true){
-        int i;
-        for (i = 0; i < celix_arrayList_size(children); ++i) {
-            celix_filter_t * f = celix_arrayList_get(children, i);
-            filter_destroy(f);
-        }
-        celix_arrayList_destroy(children);
-        children = NULL;
-    }
-
-    celix_filter_t * filter = (celix_filter_t *) calloc(1, sizeof(*filter));
-    filter->operand = andOrOr;
-    filter->children = children;
-
-    return filter;
-}
-
-static celix_filter_t * filter_parseNot(char * filterString, int * pos) {
-    celix_filter_t * child = NULL;
-    filter_skipWhiteSpace(filterString, pos);
-
-    if (filterString[*pos] != '(') {
-        fprintf(stderr, "Filter Error: Missing '('.\n");
-        return NULL;
-    }
-
-    child = filter_parseFilter(filterString, pos);
-
-    celix_array_list_t* children = celix_arrayList_create();
-    celix_arrayList_add(children, child);
-
-    celix_filter_t * filter = (celix_filter_t *) calloc(1, sizeof(*filter));
-    filter->operand = CELIX_FILTER_OPERAND_NOT;
-    filter->children = children;
-
-    return filter;
-}
-
-static celix_filter_t * filter_parseItem(char * filterString, int * pos) {
-    char * attr = filter_parseAttr(filterString, pos);
-    if(attr == NULL){
-        return NULL;
-    }
-
-    filter_skipWhiteSpace(filterString, pos);
-    switch(filterString[*pos]) {
-        case '~': {
-            if (filterString[*pos + 1] == '=') {
-                celix_filter_t * filter = (celix_filter_t *) calloc(1, sizeof(*filter));
-                *pos += 2;
-                filter->operand = CELIX_FILTER_OPERAND_APPROX;
-                filter->attribute = attr;
-                filter->value = filter_parseValue(filterString, pos);
-                return filter;
-            }
-            break;
-        }
-        case '>': {
-            if (filterString[*pos + 1] == '=') {
-                celix_filter_t * filter = (celix_filter_t *) calloc(1, sizeof(*filter));
-                *pos += 2;
-                filter->operand = CELIX_FILTER_OPERAND_GREATEREQUAL;
-                filter->attribute = attr;
-                filter->value = filter_parseValue(filterString, pos);
-                return filter;
-            }
-            else {
-                celix_filter_t * filter = (celix_filter_t *) calloc(1, sizeof(*filter));
-                *pos += 1;
-                filter->operand = CELIX_FILTER_OPERAND_GREATER;
-                filter->attribute = attr;
-                filter->value = filter_parseValue(filterString, pos);
-                return filter;
-            }
-            break;
-        }
-        case '<': {
-            if (filterString[*pos + 1] == '=') {
-                celix_filter_t * filter = (celix_filter_t *) calloc(1, sizeof(*filter));
-                *pos += 2;
-                filter->operand = CELIX_FILTER_OPERAND_LESSEQUAL;
-                filter->attribute = attr;
-                filter->value = filter_parseValue(filterString, pos);
-                return filter;
-            }
-            else {
-                celix_filter_t * filter = (celix_filter_t *) calloc(1, sizeof(*filter));
-                *pos += 1;
-                filter->operand = CELIX_FILTER_OPERAND_LESS;
-                filter->attribute = attr;
-                filter->value = filter_parseValue(filterString, pos);
-                return filter;
-            }
-            break;
-        }
-        case '=': {
-            celix_filter_t * filter = NULL;
-            celix_array_list_t *subs;
-            if (filterString[*pos + 1] == '*') {
-                int oldPos = *pos;
-                *pos += 2;
-                filter_skipWhiteSpace(filterString, pos);
-                if (filterString[*pos] == ')') {
-                    celix_filter_t * filter = (celix_filter_t *) calloc(1, sizeof(*filter));
-                    filter->operand = CELIX_FILTER_OPERAND_PRESENT;
-                    filter->attribute = attr;
-                    filter->value = NULL;
-                    return filter;
-                }
-                *pos = oldPos;
-            }
-            filter = (celix_filter_t *) calloc(1, sizeof(*filter));            
-            (*pos)++;
-            subs = filter_parseSubstring(filterString, pos);
-            if(subs!=NULL){
-                if (celix_arrayList_size(subs) == 1) {
-                    char * string = (char *) celix_arrayList_get(subs, 0);
-                    if (string != NULL) {
-                        filter->operand = CELIX_FILTER_OPERAND_EQUAL;
-                        filter->attribute = attr;
-                        filter->value = string;
-
-                        celix_arrayList_clear(subs);
-                        celix_arrayList_destroy(subs);
-
-                        return filter;
-                    }
-                }
-            }
-            filter->operand = CELIX_FILTER_OPERAND_SUBSTRING;
-            filter->attribute = attr;
-            filter->children = subs;
-            return filter;
-        }
-    }
-    fprintf(stderr, "Filter Error: Invalid operator.\n");
-    free(attr);
-    return NULL;
-}
-
-static char * filter_parseAttr(char * filterString, int * pos) {
-    char c;
-    int begin = *pos;
-    int end = *pos;
-    int length = 0;
-
-    filter_skipWhiteSpace(filterString, pos);
-    c = filterString[*pos];
-
-    while (c != '~' && c != '<' && c != '>' && c != '=' && c != '(' && c != ')') {
+    case '&': {
         (*pos)++;
+        return celix_filter_parseAndOrOr(filterString, CELIX_FILTER_OPERAND_AND, pos);
+    }
+    case '|': {
+        (*pos)++;
+        return celix_filter_parseAndOrOr(filterString, CELIX_FILTER_OPERAND_OR, pos);
+    }
+    case '!': {
+        (*pos)++;
+        return celix_filter_parseNot(filterString, pos);
+    }
+    default: {
+        return celix_filter_parseItem(filterString, pos);
+    }
+    }
+}
 
-        if (!isspace(c)) {
-            end = *pos;
-        }
+static celix_filter_t* celix_filter_parseAndOrOr(const char* filterString, celix_filter_operand_t andOrOr, int* pos) {
+    celix_filter_skipWhiteSpace(filterString, pos);
 
-        c = filterString[*pos];
+    celix_autoptr(celix_filter_t) filter = (celix_filter_t*)calloc(1, sizeof(*filter));
+    if (!filter) {
+        celix_err_push("Filter Error: Failed to allocate memory.");
+        return NULL;
     }
 
-    length = end - begin;
+    celix_array_list_create_options_t ops = CELIX_EMPTY_ARRAY_LIST_CREATE_OPTIONS;
+    ops.simpleRemovedCallback = (void (*)(void*))celix_filter_destroy;
+    celix_autoptr(celix_array_list_t) children = celix_arrayList_createWithOptions(&ops);
+    if (!children) {
+        celix_err_push("Filter Error: Failed to allocate memory.");
+        return NULL;
+    }
 
-    if (length == 0) {
-        fprintf(stderr, "Filter Error: Missing attr.\n");
+    if (filterString[*pos] == ')') {
+        // empty and/or filter
+    } else if (filterString[*pos] != '(') {
+        celix_err_push("Filter Error: Missing '('.");
         return NULL;
     } else {
-        char * attr = (char *) calloc(1, length+1);
-        strncpy(attr, filterString+begin, length);
-        attr[length] = '\0';
-        return attr;
-    }
-}
-
-static char * filter_parseValue(char * filterString, int * pos) {
-    char *value = calloc(strlen(filterString) + 1, sizeof(*value));
-    int keepRunning = 1;
-
-    while (keepRunning) {
-        char c = filterString[*pos];
-
-        switch (c) {
-            case ')': {
-                keepRunning = 0;
-                break;
-            }
-            case '(': {
-                fprintf(stderr, "Filter Error: Invalid value.\n");
-                free(value);
+        while (filterString[*pos] == '(') {
+            celix_filter_t* child = celix_filter_parseFilter(filterString, pos);
+            if (child == NULL) {
                 return NULL;
             }
-            case '\0':{
-                fprintf(stderr, "Filter Error: Unclosed bracket.\n");
-                free(value);
+            if (celix_arrayList_add(children, child) != CELIX_SUCCESS) {
+                celix_err_push("Filter Error: Failed to add filter node.");
+                celix_filter_destroy(child);
                 return NULL;
-            }
-            case '\\': {
-                (*pos)++;
-                c = filterString[*pos];
-            }
-            /* no break */
-            default: {
-                char ch[2];
-                ch[0] = c;
-                ch[1] = '\0';
-                strcat(value, ch);
-                (*pos)++;
-                break;
             }
         }
     }
 
-    if (strlen(value) == 0) {
-        fprintf(stderr, "Filter Error: Missing value.\n");
-        free(value);
-        return NULL;
-    }
-    return value;
+    filter->operand = andOrOr;
+    filter->children = celix_steal_ptr(children);
+
+    return celix_steal_ptr(filter);
 }
 
-static celix_array_list_t* filter_parseSubstring(char * filterString, int * pos) {
-    char *sub = calloc(strlen(filterString) + 1, sizeof(*sub));
-    celix_array_list_t* operands = celix_arrayList_create();
-    int keepRunning = 1;
+static celix_filter_t* celix_filter_parseNot(const char* filterString, int* pos) {
+    celix_filter_skipWhiteSpace(filterString, pos);
 
+    char c = filterString[*pos];
+    if (c != '(') {
+        celix_err_push("Filter Error: Missing '('.");
+        return NULL;
+    }
+
+    celix_autoptr(celix_filter_t) child = celix_filter_parseFilter(filterString, pos);
+    if (!child) {
+        return NULL;
+    }
+
+    celix_array_list_create_options_t ops = CELIX_EMPTY_ARRAY_LIST_CREATE_OPTIONS;
+    ops.simpleRemovedCallback = (void (*)(void*))celix_filter_destroy;
+    celix_autoptr(celix_array_list_t) children = celix_arrayList_createWithOptions(&ops);
+    if (!children) {
+        celix_err_push("Filter Error: Failed to allocate memory.");
+        return NULL;
+    }
+    if (celix_arrayList_add(children, child) != CELIX_SUCCESS) {
+        celix_err_push("Filter Error: Failed to add NOT filter node.");
+        return NULL;
+    }
+    child = NULL;
+
+    celix_filter_t* filter = (celix_filter_t*)calloc(1, sizeof(*filter));
+    if (!filter) {
+        celix_err_push("Filter Error: Failed to allocate memory.");
+        return NULL;
+    }
+
+    filter->operand = CELIX_FILTER_OPERAND_NOT;
+    filter->children = celix_steal_ptr(children);
+    return filter;
+}
+
+static celix_filter_t* celix_filter_parseItem(const char* filterString, int* pos) {
+    celix_autofree char* attr = celix_filter_parseAttributeOrValue(filterString, pos, true);
+    if (!attr || strlen(attr) == 0) {
+        celix_err_push("Filter Error: Missing attr.");
+        return NULL;
+    }
+
+    celix_autoptr(celix_filter_t) filter = calloc(1, sizeof(*filter));
+    if (!filter) {
+        celix_err_push("Filter Error: Failed to allocate memory.");
+        return NULL;
+    }
+    filter->attribute = celix_steal_ptr(attr);
+
+    celix_filter_skipWhiteSpace(filterString, pos);
+    char op = filterString[*pos];
+    switch (op) {
+    case '~': {
+        char secondOp = filterString[*pos + 1];
+        if (secondOp == '=') {
+            *pos += 2;
+            filter->operand = CELIX_FILTER_OPERAND_APPROX;
+            filter->value = celix_filter_parseAttributeOrValue(filterString, pos, false);
+            if (!filter->value) {
+                return NULL;
+            }
+            break;
+        }
+        celix_err_pushf("Filter Error: Invalid operand char after ~. Expected `=` got `%c`", secondOp);
+        return NULL;
+    }
+    case '>': {
+        if (filterString[*pos + 1] == '=') {
+            *pos += 2;
+            filter->operand = CELIX_FILTER_OPERAND_GREATEREQUAL;
+        } else {
+            *pos += 1;
+            filter->operand = CELIX_FILTER_OPERAND_GREATER;
+        }
+        filter->value = celix_filter_parseAttributeOrValue(filterString, pos, false);
+        if (!filter->value) {
+            return NULL;
+        }
+        break;
+    }
+    case '<': {
+        if (filterString[*pos + 1] == '=') {
+            *pos += 2;
+            filter->operand = CELIX_FILTER_OPERAND_LESSEQUAL;
+        } else {
+            *pos += 1;
+            filter->operand = CELIX_FILTER_OPERAND_LESS;
+        }
+        filter->value = celix_filter_parseAttributeOrValue(filterString, pos, false);
+        if (!filter->value) {
+            return NULL;
+        }
+        break;
+    }
+    case '=': {
+        if (filterString[*pos + 1] == '*') {
+            int oldPos = *pos;
+            *pos += 2;
+            celix_filter_skipWhiteSpace(filterString, pos);
+            if (filterString[*pos] == ')') {
+                filter->operand = CELIX_FILTER_OPERAND_PRESENT;
+                filter->value = NULL;
+                break;
+            }
+            *pos = oldPos;
+        }
+        (*pos)++;
+        if (celix_filter_isSubString(filterString, *pos)) {
+            celix_array_list_t* subs = celix_filter_parseSubstring(filterString, pos);
+            if (!subs) {
+                return NULL;
+            }
+            filter->operand = CELIX_FILTER_OPERAND_SUBSTRING;
+            filter->children = subs;
+        } else {
+            filter->operand = CELIX_FILTER_OPERAND_EQUAL;
+            filter->value = celix_filter_parseAttributeOrValue(filterString, pos, false);
+            if (!filter->value) {
+                return NULL;
+            }
+        }
+        break;
+    }
+    //LCOV_EXCL_START
+    default: {
+        celix_err_pushf("Filter Error: Invalid operand char `%c`", op);
+        return NULL;
+    }
+    //LCOV_EXCL_STOP
+    }
+    return celix_steal_ptr(filter);
+}
+
+static char* celix_filter_parseAttributeOrValue(const char* filterString, int* pos, bool parseAttribute) {
+    const char* name = parseAttribute ? "attribute" : "attribute value";
+    celix_autofree char* value = NULL;
+    size_t valueSize = 0;
+    celix_autoptr(FILE) stream = NULL;
+
+    bool keepRunning = true;
     while (keepRunning) {
         char c = filterString[*pos];
-        
 
         switch (c) {
-            case ')': {
-                if (strlen(sub) > 0) {
-                    celix_arrayList_add(operands, strdup(sub));
-                }
-                keepRunning = 0;
-                break;
+        case ')': {
+            if (parseAttribute) {
+                celix_err_pushf("Filter Error: Unexpected `)` char while parsing %s.", name);
+                return NULL;
             }
-            case '\0':{
-                fprintf(stderr, "Filter Error: Unclosed bracket.\n");
-                keepRunning = false;
+            keepRunning = false;
+            break;
+        }
+        case '(': {
+            celix_err_pushf("Filter Error: Unexpected `(` char while parsing %s.", name);
+            return NULL;
+        }
+        case '\0': {
+            celix_err_pushf("Filter Error: Unexpected end of string while parsing %s.", name);
+            return NULL;
+        }
+        case '<':
+        case '>':
+        case '=':
+        case '~': {
+            if (parseAttribute) {
+                keepRunning = false; // done for attribute, valid for value
                 break;
-            }
-            case '(': {
-                fprintf(stderr, "Filter Error: Invalid value.\n");
-                keepRunning = false;
-                break;
-            }
-            case '*': {
-                if (strlen(sub) > 0) {
-                    celix_arrayList_add(operands, strdup(sub));
-                }
-                sub[0] = '\0';
-                celix_arrayList_add(operands, NULL);
-                (*pos)++;
-                break;
-            }
-            case '\\': {
-                (*pos)++;
-                c = filterString[*pos];
             }
             /* no break */
-            default: {
-                char ch[2];
-                ch[0] = c;
-                ch[1] = '\0';
-                strcat(sub, ch);
-                (*pos)++;
+        }
+        default: {
+            if (c == '\\') {
+                if (filterString[*pos + 1] == '\0') {
+                    celix_err_pushf("Filter Error: Unexpected end of string while parsing %s.", name);
+                    return NULL;
+                }
+                (*pos)++; // eat '\'
+                c = filterString[*pos];
+            }
+            if (!stream) {
+                stream = open_memstream(&value, &valueSize);
+                if (!stream) {
+                    celix_err_push("Filter Error: Failed to open mem stream.");
+                    return NULL;
+                }
+            }
+            int rc = fputc(c, stream);
+            if (rc == EOF) {
+                celix_err_push("Filter Error: Failed to write to stream.");
+                return NULL;
+            }
+            (*pos)++;
+            break;
+        }
+        }
+    }
+
+    if (!stream) {
+        // empty value
+        value = celix_utils_strdup("");
+        if (!value) {
+            celix_err_push("Filter Error: Failed to allocate memory.");
+            return NULL;
+        }
+        return celix_steal_ptr(value);
+    }
+
+    int rc = fclose(celix_steal_ptr(stream));
+    if (rc != 0) {
+        celix_err_push("Filter Error: Failed to close stream.");
+        return NULL;
+    }
+
+    return celix_steal_ptr(value);
+}
+
+static bool celix_filter_isSubString(const char* filterString, int startPos) {
+    for (int i = startPos; filterString[i] != '\0' && filterString[i] != ')'; i++) {
+        if (filterString[i] == '*') {
+            return true;
+        }
+    }
+    return false;
+}
+
+static celix_status_t celix_filter_parseSubstringAny(const char* filterString, int* pos, char** out) {
+    celix_autofree char* any = NULL;
+    size_t anySize = 0;
+    celix_autoptr(FILE) stream = NULL;
+    while (filterString[*pos] != ')' && filterString[*pos] != '*') {
+        int rc;
+        if (filterString[*pos] == '\\') {
+            (*pos)++; // eat '\'
+        }
+        if (filterString[*pos] == '\0') {
+            celix_err_push("Filter Error: Unexpected end of string while parsing attribute value.");
+            return CELIX_INVALID_SYNTAX;
+        }
+        if (!stream) {
+            stream = open_memstream(&any, &anySize);
+            if (!stream) {
+                celix_err_push("Filter Error: Failed to open mem stream.");
+                return CELIX_ENOMEM;
+            }
+        }
+        rc = fputc(filterString[*pos], stream);
+        if (rc == EOF) {
+            celix_err_push("Filter Error: Failed to write to stream.\n");
+            return CELIX_ENOMEM;
+        }
+        (*pos)++;
+    }
+
+    if (!stream) {
+        // empty any
+        *out = NULL;
+        return CELIX_SUCCESS;
+    }
+
+    int rc = fclose(celix_steal_ptr(stream));
+    if (rc != 0) {
+        celix_err_push("Filter Error: Failed to close stream.");
+        return CELIX_FILE_IO_EXCEPTION;
+    }
+
+    *out = celix_steal_ptr(any);
+    return CELIX_SUCCESS;
+}
+
+/**
+ * @brief Parses a substring filter.
+ * Returns a array list with at least 2 elements: The first element is the initial element, the last element is the
+ * final element. The initial and final element can be NULL.
+ *
+ * e.g.:
+ * - (foo=bar*) -> [bar, NULL]
+ * - (foo=*bar) -> [NULL, bar]
+ * - (foo=*bar*) -> [NULL, bar, NULL]
+ * - (foo=bar*bar) -> [bar, bar]
+ * - (foo=bar*bar*) -> [bar, bar, NULL]
+ */
+static celix_array_list_t* celix_filter_parseSubstring(const char* filterString, int* pos) {
+    celix_autoptr(celix_array_list_t) subs = celix_arrayList_createStringArray();
+    if (!subs) {
+        celix_err_push("Filter Error: Failed to allocate memory.");
+        return NULL;
+    }
+
+    if (filterString[*pos] == '*') {
+        // initial substring is NULL
+        // eat '*'
+        (*pos)++;
+        if (celix_arrayList_addString(subs, "") != CELIX_SUCCESS) {
+            celix_err_push("Filter Error: Failed to add element to array list.");
+            return NULL;
+        }
+    }
+
+    char* element = NULL;
+    celix_status_t status;
+    do {
+        status = celix_filter_parseSubstringAny(filterString, pos, &element);
+        if (status != CELIX_SUCCESS) {
+            return NULL;
+        }
+        if (element) {
+            if (celix_arrayList_assignString(subs, element) != CELIX_SUCCESS) {
+                celix_err_push("Filter Error: Failed to add element to array list.");
+                return NULL;
+            }
+        }
+        if (filterString[*pos] == '*') {
+            // final substring is NULL
+            (*pos)++; // eat '*'
+            if (celix_filter_isNextNonWhiteSpaceChar(filterString, *pos, ')')) {
+                if (celix_arrayList_addString(subs, "") != CELIX_SUCCESS) {
+                    celix_err_push("Filter Error: Failed to add element to array list.");
+                    return NULL;
+                }
                 break;
             }
         }
-    }
-    free(sub);
+    } while (element);
 
-    if (celix_arrayList_size(operands) == 0) {
-        fprintf(stderr, "Filter Error: Missing value.\n");
-        celix_arrayList_destroy(operands);
-        return NULL;
-    }
-
-    return operands;
+    celix_filter_skipWhiteSpace(filterString, pos);
+    return celix_steal_ptr(subs);
 }
 
-celix_status_t filter_match(celix_filter_t * filter, celix_properties_t *properties, bool *out) {
+static bool celix_filter_isCompareOperand(celix_filter_operand_t operand) {
+    return operand == CELIX_FILTER_OPERAND_EQUAL || operand == CELIX_FILTER_OPERAND_GREATER ||
+           operand == CELIX_FILTER_OPERAND_LESS || operand == CELIX_FILTER_OPERAND_GREATEREQUAL ||
+           operand == CELIX_FILTER_OPERAND_LESSEQUAL;
+}
+
+static bool celix_filter_hasFilterChildren(celix_filter_t* filter) {
+    return filter->operand == CELIX_FILTER_OPERAND_AND || filter->operand == CELIX_FILTER_OPERAND_OR ||
+           filter->operand == CELIX_FILTER_OPERAND_NOT;
+}
+
+static void celix_filter_destroyInternal(celix_filter_internal_t* internal) {
+    if (internal) {
+        celix_version_destroy(internal->versionValue);
+        free(internal);
+    }
+}
+
+CELIX_DEFINE_AUTOPTR_CLEANUP_FUNC(celix_filter_internal_t, celix_filter_destroyInternal)
+
+/**
+ * Compiles the filter, so that the attribute values are converted to the typed values if possible.
+ */
+static celix_status_t celix_filter_compile(celix_filter_t* filter) {
+    if (celix_filter_isCompareOperand(filter->operand)) {
+        celix_autoptr(celix_filter_internal_t) internal = calloc(1, sizeof(*internal));
+        if (!internal) {
+            return ENOMEM;
+        }
+        internal->longValue =
+            celix_utils_convertStringToLong(filter->value, 0, &internal->convertedToLong);
+        internal->doubleValue =
+                celix_utils_convertStringToDouble(filter->value, 0.0, &internal->convertedToDouble);
+        internal->boolValue =
+                celix_utils_convertStringToBool(filter->value, false, &internal->convertedToBool);
+
+        celix_status_t convertStatus = celix_version_tryParse(filter->value, &internal->versionValue);
+        if (convertStatus == ENOMEM) {
+            return ENOMEM;
+        }
+        internal->convertedToVersion = convertStatus == CELIX_SUCCESS;
+
+        filter->internal = celix_steal_ptr(internal);
+    }
+
+    if (celix_filter_hasFilterChildren(filter)) {
+        for (int i = 0; i < celix_arrayList_size(filter->children); i++) {
+            celix_filter_t* child = celix_arrayList_get(filter->children, i);
+            celix_status_t status = celix_filter_compile(child);
+            if (status != CELIX_SUCCESS) {
+                return status;
+            }
+        }
+    }
+
+    return CELIX_SUCCESS;
+}
+
+celix_status_t filter_match(celix_filter_t* filter, celix_properties_t* properties, bool* out) {
     bool result = celix_filter_match(filter, properties);
     if (out != NULL) {
         *out = result;
@@ -416,313 +568,488 @@ celix_status_t filter_match(celix_filter_t * filter, celix_properties_t *propert
     return CELIX_SUCCESS;
 }
 
-static celix_status_t filter_compare(const celix_filter_t* filter, const char *propertyValue, bool *out) {
-    celix_status_t  status = CELIX_SUCCESS;
-    bool result = false;
-
-    if (filter == NULL || propertyValue == NULL) {
-        *out = false;
-        return status;
+static int celix_filter_cmpLong(long a, long b) {
+    if (a < b) {
+        return -1;
+    } else if (a > b) {
+        return 1;
+    } else {
+        return 0;
     }
-
-    switch (filter->operand) {
-        case CELIX_FILTER_OPERAND_SUBSTRING: {
-            int pos = 0;
-            unsigned int i;
-            int size = celix_arrayList_size(filter->children);
-            for (i = 0; i < size; i++) {
-                char * substr = (char *) celix_arrayList_get(filter->children, i);
-
-                if (i + 1 < size) {
-                    if (substr == NULL) {
-                        unsigned int index;
-                        char * substr2 = (char *) celix_arrayList_get(filter->children, i + 1);
-                        if (substr2 == NULL) {
-                            continue;
-                        }
-                        index = strcspn(propertyValue+pos, substr2);
-                        if (index == strlen(propertyValue+pos)) {
-                            *out = false;
-                            return CELIX_SUCCESS;
-                        }
-
-                        pos = index + strlen(substr2);
-                        if (i + 2 < size) {
-                            i++;
-                        }
-                    } else {
-                        unsigned int len = strlen(substr);
-                        char * region = (char *)calloc(1, len+1);
-                        strncpy(region, propertyValue+pos, len);
-                        region[len]    = '\0';
-                        if (strcmp(region, substr) == 0) {
-                            pos += len;
-                        } else {
-                            free(region);
-                            *out = false;
-                            return CELIX_SUCCESS;
-                        }
-                        free(region);
-                    }
-                } else {
-                    unsigned int len;
-                    int begin;
-
-                    if (substr == NULL) {
-                        *out = true;
-                        return CELIX_SUCCESS;
-                    }
-                    len = strlen(substr);
-                    begin = strlen(propertyValue)-len;
-                    *out = (strcmp(propertyValue+begin, substr) == 0);
-                    return CELIX_SUCCESS;
-                }
-            }
-            *out = true;
-            return CELIX_SUCCESS;
-        }
-        case CELIX_FILTER_OPERAND_APPROX: //TODO: Implement strcmp with ignorecase and ignorespaces
-        case CELIX_FILTER_OPERAND_EQUAL: {
-            *out = (strcmp(propertyValue, filter->value) == 0);
-            return CELIX_SUCCESS;
-        }
-        case CELIX_FILTER_OPERAND_GREATER: {
-            *out = (strcmp(propertyValue, filter->value) > 0);
-            return CELIX_SUCCESS;
-        }
-        case CELIX_FILTER_OPERAND_GREATEREQUAL: {
-            *out = (strcmp(propertyValue, filter->value) >= 0);
-            return CELIX_SUCCESS;
-        }
-        case CELIX_FILTER_OPERAND_LESS: {
-            *out = (strcmp(propertyValue, filter->value) < 0);
-            return CELIX_SUCCESS;
-        }
-        case CELIX_FILTER_OPERAND_LESSEQUAL: {
-            *out = (strcmp(propertyValue, filter->value) <= 0);
-            return CELIX_SUCCESS;
-        }
-        case CELIX_FILTER_OPERAND_AND:
-        case CELIX_FILTER_OPERAND_NOT:
-        case CELIX_FILTER_OPERAND_OR:
-        case CELIX_FILTER_OPERAND_PRESENT: {
-        }
-            /* no break */
-    }
-
-    if (status == CELIX_SUCCESS && out != NULL) {
-        *out = result;
-    }
-    return status;
 }
 
-celix_status_t filter_getString(celix_filter_t * filter, const char **filterStr) {
+static int celix_filter_cmpDouble(double a, double b) {
+    if (a < b) {
+        return -1;
+    } else if (a > b) {
+        return 1;
+    } else {
+        return 0;
+    }
+}
+
+static int celix_filter_cmpBool(bool a, bool b) {
+    if (a == b) {
+        return 0;
+    } else if (a) {
+        return 1;
+    } else {
+        return -1;
+    }
+}
+
+static bool celix_utils_convertCompareToBool(enum celix_filter_operand_enum op, int cmp) {
+    switch (op) {
+    case CELIX_FILTER_OPERAND_EQUAL:
+        return cmp == 0;
+    case CELIX_FILTER_OPERAND_GREATER:
+        return cmp > 0;
+    case CELIX_FILTER_OPERAND_GREATEREQUAL:
+        return cmp >= 0;
+    case CELIX_FILTER_OPERAND_LESS:
+        return cmp < 0;
+    case CELIX_FILTER_OPERAND_LESSEQUAL:
+        return cmp <= 0;
+    //LCOV_EXCL_START
+    default:
+        assert(false);
+        return false;
+    //LCOV_EXCL_STOP
+    }
+}
+
+static bool celix_utils_matchLongArrays(enum celix_filter_operand_enum op, const celix_array_list_t* list, long attributeValue) {
+    assert(list != NULL);
+    for (int i = 0 ; i < celix_arrayList_size(list); ++i) {
+        int cmp = celix_filter_cmpLong(celix_arrayList_getLong(list, i), attributeValue);
+        if (celix_utils_convertCompareToBool(op, cmp)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool celix_utils_matchDoubleArrays(enum celix_filter_operand_enum op, const celix_array_list_t* list, double attributeValue) {
+    assert(list != NULL);
+    for (int i = 0 ; i < celix_arrayList_size(list); ++i) {
+        int cmp = celix_filter_cmpDouble(celix_arrayList_getDouble(list, i), attributeValue);
+        if (celix_utils_convertCompareToBool(op, cmp)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+
+static bool celix_utils_matchBoolArrays(enum celix_filter_operand_enum op, const celix_array_list_t* list, bool attributeValue) {
+    assert(list != NULL);
+    for (int i = 0 ; i < celix_arrayList_size(list); ++i) {
+        int cmp = celix_filter_cmpBool(celix_arrayList_getBool(list, i), attributeValue);
+        if (celix_utils_convertCompareToBool(op, cmp)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool celix_utils_matchVersionArrays(enum celix_filter_operand_enum op, const celix_array_list_t* list, celix_version_t* attributeValue) {
+    assert(list != NULL);
+    for (int i = 0 ; i < celix_arrayList_size(list); ++i) {
+        int cmp = celix_version_compareTo(celix_arrayList_getVersion(list, i), attributeValue);
+        if (celix_utils_convertCompareToBool(op, cmp)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool celix_utils_matchStringArrays(enum celix_filter_operand_enum op, const celix_array_list_t* list, const char* attributeValue) {
+    assert(list != NULL);
+    for (int i = 0 ; i < celix_arrayList_size(list); ++i) {
+        int cmp = strcmp(celix_arrayList_getString(list, i), attributeValue);
+        if (celix_utils_convertCompareToBool(op, cmp)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+
+static bool celix_filter_matchSubStringForValue(const celix_filter_t* filter, const char* value) {
+    assert(filter->children && celix_arrayList_size(filter->children) >= 2);
+
+    size_t strLen = celix_utils_strlen(value);
+    const char* initial = celix_arrayList_getString(filter->children, 0);
+    const char* final = celix_arrayList_getString(filter->children, celix_arrayList_size(filter->children) - 1);
+
+    const char* currentValue = value;
+
+    if (!celix_utils_isStringNullOrEmpty(initial)) {
+        const char* found = strstr(value, initial);
+        currentValue = found + celix_utils_strlen(initial);
+        if (!found || found != value) {
+            return false;
+        }
+    }
+
+    for (int i = 1; i < celix_arrayList_size(filter->children) - 1; i++) {
+        const char* substr = celix_arrayList_getString(filter->children, i);
+        const char* found = strstr(currentValue, substr);
+        if (!found) {
+            return false;
+        }
+        currentValue = found + celix_utils_strlen(substr);
+    }
+
+    if (!celix_utils_isStringNullOrEmpty(final)) {
+        const char* found = strstr(currentValue, final);
+        if (!found || found + celix_utils_strlen(final) != value + strLen) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+static bool celix_filter_isPropertyEntryArrayWithElementType(const celix_properties_entry_t* entry,
+                                                             celix_array_list_element_type_t elType) {
+    return entry && entry->valueType == CELIX_PROPERTIES_VALUE_TYPE_ARRAY_LIST &&
+           celix_arrayList_getElementType(entry->typed.arrayValue) == elType;
+}
+
+static bool celix_filter_matchSubString(const celix_filter_t* filter, const celix_properties_entry_t* entry) {
+    if (celix_filter_isPropertyEntryArrayWithElementType(entry, CELIX_ARRAY_LIST_ELEMENT_TYPE_STRING)) {
+        for (int i = 0; i < celix_arrayList_size(entry->typed.arrayValue); i++) {
+            const char* substr = celix_arrayList_getString(entry->typed.arrayValue, i);
+            if (celix_filter_matchSubStringForValue(filter, substr)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return celix_filter_matchSubStringForValue(filter, entry->value);
+}
+
+static bool celix_filter_matchApprox(const celix_filter_t* filter, const celix_properties_entry_t* entry) {
+    if (celix_filter_isPropertyEntryArrayWithElementType(entry, CELIX_ARRAY_LIST_ELEMENT_TYPE_STRING)) {
+        for (int i = 0; i < celix_arrayList_size(entry->typed.arrayValue); i++) {
+            const char* substr = celix_arrayList_getString(entry->typed.arrayValue, i);
+            if (strcasestr(substr, filter->value) != NULL) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return strcasestr(entry->value, filter->value) != NULL;
+}
+
+static bool celix_filter_matchPropertyEntry(const celix_filter_t* filter, const celix_properties_entry_t* entry) {
+    if (filter->operand == CELIX_FILTER_OPERAND_SUBSTRING) {
+        return celix_filter_matchSubString(filter, entry);
+    } else if (filter->operand == CELIX_FILTER_OPERAND_APPROX) {
+        return celix_filter_matchApprox(filter, entry);
+    }
+
+    assert(filter->operand == CELIX_FILTER_OPERAND_EQUAL || filter->operand == CELIX_FILTER_OPERAND_GREATER ||
+           filter->operand == CELIX_FILTER_OPERAND_LESS || filter->operand == CELIX_FILTER_OPERAND_GREATEREQUAL ||
+           filter->operand == CELIX_FILTER_OPERAND_LESSEQUAL);
+
+
+    //match for array types
+    if (celix_filter_isPropertyEntryArrayWithElementType(entry, CELIX_ARRAY_LIST_ELEMENT_TYPE_LONG)) {
+        return celix_utils_matchLongArrays(filter->operand, entry->typed.arrayValue, filter->internal->longValue);
+    } else if (celix_filter_isPropertyEntryArrayWithElementType(entry, CELIX_ARRAY_LIST_ELEMENT_TYPE_DOUBLE)) {
+        return celix_utils_matchDoubleArrays(filter->operand, entry->typed.arrayValue, filter->internal->doubleValue);
+    } else if (celix_filter_isPropertyEntryArrayWithElementType(entry, CELIX_ARRAY_LIST_ELEMENT_TYPE_BOOL)) {
+        return celix_utils_matchBoolArrays(filter->operand, entry->typed.arrayValue, filter->internal->boolValue);
+    } else if (celix_filter_isPropertyEntryArrayWithElementType(entry, CELIX_ARRAY_LIST_ELEMENT_TYPE_VERSION)) {
+        return celix_utils_matchVersionArrays(filter->operand, entry->typed.arrayValue, filter->internal->versionValue);
+    } else if (celix_filter_isPropertyEntryArrayWithElementType(entry, CELIX_ARRAY_LIST_ELEMENT_TYPE_STRING)) {
+        return celix_utils_matchStringArrays(filter->operand, entry->typed.arrayValue, filter->value);
+    }
+
+    //regular compare -> match
+    int cmp;
+    if (entry->valueType == CELIX_PROPERTIES_VALUE_TYPE_LONG && filter->internal->convertedToLong) {
+        cmp = celix_filter_cmpLong(entry->typed.longValue, filter->internal->longValue);
+    } else if (entry->valueType == CELIX_PROPERTIES_VALUE_TYPE_DOUBLE && filter->internal->convertedToDouble) {
+        cmp = celix_filter_cmpDouble(entry->typed.doubleValue, filter->internal->doubleValue);
+    } else if (entry->valueType == CELIX_PROPERTIES_VALUE_TYPE_BOOL && filter->internal->convertedToBool) {
+        cmp = celix_filter_cmpBool(entry->typed.boolValue, filter->internal->boolValue);
+    } else if (entry->valueType == CELIX_PROPERTIES_VALUE_TYPE_VERSION && filter->internal->convertedToVersion) {
+        cmp = celix_version_compareTo(entry->typed.versionValue, filter->internal->versionValue);
+    } else {
+        // type string or property type and converted filter attribute value do not match ->
+        // fallback on string compare
+        cmp = strcmp(entry->value, filter->value);
+    }
+    return celix_utils_convertCompareToBool(filter->operand, cmp);
+}
+
+celix_status_t filter_getString(celix_filter_t* filter, const char** filterStr) {
     if (filter != NULL) {
         *filterStr = filter->filterStr;
     }
     return CELIX_SUCCESS;
 }
 
-celix_status_t filter_match_filter(celix_filter_t *src, celix_filter_t *dest, bool *out) {
-    bool result = celix_filter_matchFilter(src, dest);
+celix_status_t filter_match_filter(celix_filter_t* src, celix_filter_t* dest, bool* out) {
+    bool result = celix_filter_equals(src, dest);
     if (out != NULL) {
         *out = result;
     }
     return CELIX_SUCCESS;
 }
 
+celix_filter_t* celix_filter_create(const char* filterString) {
+    if (!filterString || filterString[0] == '\0') {
+        filterString = "(|)";
+    }
 
-celix_filter_t* celix_filter_create(const char *filterString) {
-    celix_filter_t * filter = NULL;
-    char* filterStr = string_ndup(filterString, 1024*1024);
     int pos = 0;
-    filter = filter_parseFilter(filterStr, &pos);
-    if (filter != NULL && pos != strlen(filterStr)) {
-        fprintf(stderr, "Filter Error: Extraneous trailing characters.\n");
-        filter_destroy(filter);
-        filter = NULL;
-    } else if (filter != NULL) {
-        if (filter->operand != CELIX_FILTER_OPERAND_OR && filter->operand != CELIX_FILTER_OPERAND_AND &&
-            filter->operand != CELIX_FILTER_OPERAND_NOT && filter->operand != CELIX_FILTER_OPERAND_SUBSTRING &&
-            filter->operand != CELIX_FILTER_OPERAND_PRESENT) {
-            if (filter->attribute == NULL || filter->value == NULL) {
-                filter_destroy(filter);
-                filter = NULL;
-            }
-        }
+    celix_autoptr(celix_filter_t) filter = celix_filter_parseFilter(filterString, &pos);
+    if (!filter) {
+        celix_err_push("Failed to parse filter string");
+        return NULL;
     }
-
-    if (filter == NULL) {
-        free(filterStr);
-    } else {
-        filter->filterStr = filterStr;
+    if (pos != strlen(filterString)) {
+        celix_err_push("Filter Error: Extraneous trailing characters.");
+        return NULL;
     }
-
-    return filter;
+    celix_status_t compileStatus = celix_filter_compile(filter);
+    if (compileStatus != CELIX_SUCCESS) {
+        celix_err_pushf("Failed to compile filter: %s", celix_strerror(compileStatus));
+        return NULL;
+    }
+    filter->filterStr = celix_utils_strdup(filterString);
+    if (NULL == filter->filterStr) {
+        celix_err_push("Failed to create filter string");
+        return NULL;
+    }
+    return celix_steal_ptr(filter);
 }
 
-void celix_filter_destroy(celix_filter_t *filter) {
-    if (filter != NULL) {
-        if(filter->children != NULL){
-            if (filter->operand == CELIX_FILTER_OPERAND_SUBSTRING) {
-                int size = celix_arrayList_size(filter->children);
-                int i = 0;
-                for (i = 0; i < size; i++) {
-                    char *operand = celix_arrayList_get(filter->children, i);
-                    free(operand);
-                }
-                celix_arrayList_destroy(filter->children);
-                filter->children = NULL;
-            } else if (filter->operand == CELIX_FILTER_OPERAND_OR || filter->operand == CELIX_FILTER_OPERAND_AND || filter->operand == CELIX_FILTER_OPERAND_NOT) {
-                int size = celix_arrayList_size(filter->children);
-                int i = 0;
-                for (i = 0; i < size; i++) {
-                    celix_filter_t *f = celix_arrayList_get(filter->children, i);
-                    filter_destroy(f);
-                }
-                celix_arrayList_destroy(filter->children);
-                filter->children = NULL;
-            } else {
-                fprintf(stderr, "Filter Error: Corrupt filter. children has a value, but not an expected operand\n");
-            }
-        }
-        free((char*)filter->value);
-        filter->value = NULL;
-        free((char*)filter->attribute);
-        filter->attribute = NULL;
-        free((char*)filter->filterStr);
-        filter->filterStr = NULL;
-        free(filter);
+void celix_filter_destroy(celix_filter_t* filter) {
+    if (!filter) {
+        return;
     }
+
+    if (filter->children != NULL) {
+        celix_arrayList_destroy(filter->children);
+        filter->children = NULL;
+    }
+    free((char*)filter->value);
+    filter->value = NULL;
+    free((char*)filter->attribute);
+    filter->attribute = NULL;
+    free((char*)filter->filterStr);
+    filter->filterStr = NULL;
+    celix_filter_destroyInternal(filter->internal);
+    free(filter);
 }
 
-bool celix_filter_match(const celix_filter_t *filter, const celix_properties_t* properties) {
-    if (filter == NULL) {
-        return true; //matching on null(empty) filter is always true
+bool celix_filter_match(const celix_filter_t* filter, const celix_properties_t* properties) {
+    if (!filter) {
+        return true; // if filter is NULL, it matches
     }
-    bool result = false;
-    switch (filter->operand) {
-        case CELIX_FILTER_OPERAND_AND: {
-            celix_array_list_t* children = filter->children;
-            unsigned int i;
-            for (i = 0; i < celix_arrayList_size(children); i++) {
-                celix_filter_t * sfilter = (celix_filter_t *) celix_arrayList_get(children, i);
-                bool mresult = celix_filter_match(sfilter, properties);
-                if (!mresult) {
-                    return false;
-                }
+
+    if (filter->operand == CELIX_FILTER_OPERAND_PRESENT) {
+        return celix_properties_get(properties, filter->attribute, NULL) != NULL;
+    } else if (filter->operand == CELIX_FILTER_OPERAND_AND) {
+        celix_array_list_t* children = filter->children;
+        for (int i = 0; i < celix_arrayList_size(children); i++) {
+            celix_filter_t* childFilter = (celix_filter_t*)celix_arrayList_get(children, i);
+            bool childResult = celix_filter_match(childFilter, properties);
+            if (!childResult) {
+                return false;
             }
+        }
+        return true;
+    } else if (filter->operand == CELIX_FILTER_OPERAND_OR) {
+        celix_array_list_t* children = filter->children;
+        if (celix_arrayList_size(children) == 0) {
             return true;
         }
-        case CELIX_FILTER_OPERAND_OR: {
-            celix_array_list_t* children = filter->children;
-            unsigned int i;
-            for (i = 0; i < celix_arrayList_size(children); i++) {
-                celix_filter_t * sfilter = (celix_filter_t *) celix_arrayList_get(children, i);
-                bool mresult = celix_filter_match(sfilter, properties);
-                if (mresult) {
-                    return true;
-                }
+        for (int i = 0; i < celix_arrayList_size(children); i++) {
+            celix_filter_t* childFilter = (celix_filter_t*)celix_arrayList_get(children, i);
+            bool childResult = celix_filter_match(childFilter, properties);
+            if (childResult) {
+                return true;
             }
-            return false;
         }
-        case CELIX_FILTER_OPERAND_NOT: {
-            celix_filter_t * sfilter = celix_arrayList_get(filter->children, 0);
-            bool mresult = celix_filter_match(sfilter, properties);
-            return !mresult;
-        }
-        case CELIX_FILTER_OPERAND_SUBSTRING :
-        case CELIX_FILTER_OPERAND_EQUAL :
-        case CELIX_FILTER_OPERAND_GREATER :
-        case CELIX_FILTER_OPERAND_GREATEREQUAL :
-        case CELIX_FILTER_OPERAND_LESS :
-        case CELIX_FILTER_OPERAND_LESSEQUAL :
-        case CELIX_FILTER_OPERAND_APPROX : {
-            char * value = (properties == NULL) ? NULL: (char*)celix_properties_get(properties, filter->attribute, NULL);
-            filter_compare(filter, value, &result);
-            return result;
-        }
-        case CELIX_FILTER_OPERAND_PRESENT: {
-            char * value = (properties == NULL) ? NULL: (char*)celix_properties_get(properties, filter->attribute, NULL);
-            return value != NULL;
-        }
+        return false;
+    } else if (filter->operand == CELIX_FILTER_OPERAND_NOT) {
+        celix_filter_t* childFilter = celix_arrayList_get(filter->children, 0);
+        bool childResult = celix_filter_match(childFilter, properties);
+        return !childResult;
     }
-    return result;
+
+    // substring, equal, greater, greaterEqual, less, lessEqual, approx done with matchPropertyEntry
+    const celix_properties_entry_t* entry = celix_properties_getEntry(properties, filter->attribute);
+    if (!entry) {
+        return false;
+    }
+    return celix_filter_matchPropertyEntry(filter, entry);
 }
 
-bool celix_filter_matchFilter(const celix_filter_t *filter1, const celix_filter_t *filter2) {
-    bool result = false;
+bool celix_filter_equals(const celix_filter_t* filter1, const celix_filter_t* filter2) {
     if (filter1 == filter2) {
-        result = true; //NOTE. also means NULL filter are equal
-    } else if (filter1 != NULL && filter2 != NULL && filter1->operand == filter2->operand) {
-        if (filter1->operand == CELIX_FILTER_OPERAND_AND || filter1->operand == CELIX_FILTER_OPERAND_OR || filter1->operand == CELIX_FILTER_OPERAND_NOT) {
-            assert(filter1->children != NULL);
-            assert(filter2->children != NULL);
-            size_t sizeSrc = celix_arrayList_size(filter1->children);
-            size_t sizeDest = celix_arrayList_size(filter2->children);
-            if (sizeSrc == sizeDest) {
-                int i;
-                int k;
-                int sameCount = 0;
-                for (i =0; i < sizeSrc; ++i) {
-                    bool same = false;
-                    celix_filter_t *srcPart = celix_arrayList_get(filter1->children, i);
-                    for (k = 0; k < sizeDest; ++k) {
-                        celix_filter_t *destPart = celix_arrayList_get(filter2->children, k);
-                        filter_match_filter(srcPart, destPart, &same);
-                        if (same) {
-                            sameCount += 1;
-                            break;
-                        }
+        return true;
+    }
+    if (!filter1 || !filter2) {
+        return false;
+    }
+    if (filter1->operand != filter2->operand) {
+        return false;
+    }
+
+    if (filter1->operand == CELIX_FILTER_OPERAND_AND || filter1->operand == CELIX_FILTER_OPERAND_OR ||
+        filter1->operand == CELIX_FILTER_OPERAND_NOT) {
+        assert(filter1->children != NULL);
+        assert(filter2->children != NULL);
+        int sizeSrc = celix_arrayList_size(filter1->children);
+        int sizeDest = celix_arrayList_size(filter2->children);
+        if (sizeSrc == sizeDest) {
+            int i;
+            int k;
+            int sameCount = 0;
+            for (i = 0; i < sizeSrc; ++i) {
+                bool same = false;
+                celix_filter_t* srcPart = celix_arrayList_get(filter1->children, i);
+                for (k = 0; k < sizeDest; ++k) {
+                    celix_filter_t* destPart = celix_arrayList_get(filter2->children, k);
+                    filter_match_filter(srcPart, destPart, &same);
+                    if (same) {
+                        sameCount += 1;
+                        break;
                     }
                 }
-                result = sameCount == sizeSrc;
             }
-        } else { //compare attr and value
-            bool attrSame = false;
-            bool valSame = false;
-            if (filter1->attribute == NULL && filter2->attribute == NULL) {
-                attrSame = true;
-            } else if (filter1->attribute != NULL && filter2->attribute != NULL) {
-                attrSame = strncmp(filter1->attribute, filter2->attribute, 1024 * 1024) == 0;
-            }
-
-            if (filter1->value == NULL  && filter2->value == NULL) {
-                valSame = true;
-            } else if (filter1->value != NULL && filter2->value != NULL) {
-                valSame = strncmp(filter1->value, filter2->value, 1024 * 1024) == 0;
-            }
-
-            result = attrSame && valSame;
+            return sameCount == sizeSrc;
         }
+        return false;
     }
 
-    return result;
+    if (!celix_utils_stringEquals(filter1->attribute, filter2->attribute)) {
+        return false;
+    }
+
+    if (filter1->operand == CELIX_FILTER_OPERAND_SUBSTRING) {
+        assert(filter1->children != NULL);
+        assert(filter2->children != NULL);
+        int sizeSrc = celix_arrayList_size(filter1->children);
+        int sizeDest = celix_arrayList_size(filter2->children);
+        if (sizeSrc == sizeDest) {
+            int i;
+            for (i = 0; i < celix_arrayList_size(filter1->children); i++) {
+                const char* srcPart = celix_arrayList_getString(filter1->children, i);
+                const char* destPart = celix_arrayList_getString(filter2->children, i);
+                if (!celix_utils_stringEquals(srcPart, destPart)) {
+                    break;
+                }
+            }
+            return i == sizeSrc;
+        }
+        return false;
+    }
+
+    return celix_utils_stringEquals(filter1->value, filter2->value);
 }
 
-const char* celix_filter_getFilterString(const celix_filter_t *filter) {
+const char* celix_filter_getFilterString(const celix_filter_t* filter) {
     if (filter != NULL) {
         return filter->filterStr;
     }
     return NULL;
 }
 
-
-const char* celix_filter_findAttribute(const celix_filter_t *filter, const char *attribute) {
-    const char *result = NULL;
+const char* celix_filter_findAttribute(const celix_filter_t* filter, const char* attribute) {
+    const char* result = NULL;
     if (filter != NULL && attribute != NULL) {
-        if (filter->operand == CELIX_FILTER_OPERAND_AND || filter->operand == CELIX_FILTER_OPERAND_OR || filter->operand == CELIX_FILTER_OPERAND_NOT) {
-            size_t size = celix_arrayList_size(filter->children);
-            for (unsigned int i = 0; i < size; ++i) {
-                celix_filter_t *child = celix_arrayList_get(filter->children, i);
+        if (filter->operand == CELIX_FILTER_OPERAND_AND || filter->operand == CELIX_FILTER_OPERAND_OR ||
+            filter->operand == CELIX_FILTER_OPERAND_NOT) {
+            int size = celix_arrayList_size(filter->children);
+            for (int i = 0; i < size; ++i) {
+                celix_filter_t* child = celix_arrayList_get(filter->children, i);
                 result = celix_filter_findAttribute(child, attribute);
                 if (result != NULL) {
                     break;
                 }
             }
-        } else if (strncmp(filter->attribute, attribute, 1024 * 1024) == 0) {
+        } else if (celix_utils_stringEquals(filter->attribute, attribute)) {
             result = filter->operand == CELIX_FILTER_OPERAND_PRESENT ? "*" : filter->value;
         }
     }
     return result;
 }
+
+static bool
+hasMandatoryEqualsValueAttribute(const celix_filter_t* filter, const char* attribute, bool negated, bool optional) {
+    bool equalsValueAttribute = false;
+
+    if (filter != NULL && attribute != NULL) {
+        if (filter->operand == CELIX_FILTER_OPERAND_AND || filter->operand == CELIX_FILTER_OPERAND_OR ||
+            filter->operand == CELIX_FILTER_OPERAND_NOT) {
+            int size = celix_arrayList_size(filter->children);
+            for (int i = 0; i < size; ++i) {
+                if (filter->operand == CELIX_FILTER_OPERAND_NOT) {
+                    negated = !negated;
+                } else if (filter->operand == CELIX_FILTER_OPERAND_OR) {
+                    optional = true;
+                }
+
+                celix_filter_t* child = celix_arrayList_get(filter->children, i);
+
+                equalsValueAttribute = hasMandatoryEqualsValueAttribute(child, attribute, negated, optional);
+
+                if (equalsValueAttribute) {
+                    break;
+                }
+            }
+        } else if (filter->operand == CELIX_FILTER_OPERAND_EQUAL) {
+            equalsValueAttribute = celix_utils_stringEquals(filter->attribute, attribute) && (!negated) && (!optional);
+        }
+    }
+
+    return equalsValueAttribute;
+}
+
+bool celix_filter_hasMandatoryEqualsValueAttribute(const celix_filter_t* filter, const char* attribute) {
+    return hasMandatoryEqualsValueAttribute(filter, attribute, false, false);
+}
+
+static bool
+hasMandatoryNegatedPresenceAttribute(const celix_filter_t* filter, const char* attribute, bool negated, bool optional) {
+    bool negatedPresenceAttribute = false;
+
+    if (filter != NULL && attribute != NULL) {
+        if (filter->operand == CELIX_FILTER_OPERAND_AND || filter->operand == CELIX_FILTER_OPERAND_OR ||
+            filter->operand == CELIX_FILTER_OPERAND_NOT) {
+            int size = celix_arrayList_size(filter->children);
+            for (int i = 0; i < size; ++i) {
+                if (filter->operand == CELIX_FILTER_OPERAND_NOT) {
+                    negated = !negated;
+                } else if (filter->operand == CELIX_FILTER_OPERAND_OR) {
+                    optional = true;
+                }
+
+                celix_filter_t* child = celix_arrayList_get(filter->children, i);
+
+                negatedPresenceAttribute = hasMandatoryNegatedPresenceAttribute(child, attribute, negated, optional);
+
+                if (negatedPresenceAttribute) {
+                    break;
+                }
+            }
+        } else if (filter->operand == CELIX_FILTER_OPERAND_PRESENT) {
+            negatedPresenceAttribute = celix_utils_stringEquals(filter->attribute, attribute) && negated && (!optional);
+        }
+    }
+
+    return negatedPresenceAttribute;
+}
+bool celix_filter_hasMandatoryNegatedPresenceAttribute(const celix_filter_t* filter, const char* attribute) {
+    return hasMandatoryNegatedPresenceAttribute(filter, attribute, false, false);
+}
+
+// NOLINTEND(misc-no-recursion)

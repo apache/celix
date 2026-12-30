@@ -23,18 +23,23 @@
 #include <assert.h>
 #include <celix_api.h>
 
-#include "service_registry_private.h"
-#include "service_registration_private.h"
-#include "listener_hook_service.h"
+#include "celix_bundle_private.h"
 #include "celix_constants.h"
-#include "service_reference_private.h"
+#include "celix_stdlib_cleanup.h"
+#include "celix_version_range.h"
 #include "framework_private.h"
+#include "listener_hook_service.h"
+#include "service_reference_private.h"
+#include "service_registration_private.h"
+#include "service_registry_private.h"
 
-static celix_status_t serviceRegistry_registerServiceInternal(service_registry_pt registry, bundle_pt bundle, const char* serviceName, const void * serviceObject, properties_pt dictionary, long reservedId, enum celix_service_type svcType, service_registration_pt *registration);
+static celix_status_t serviceRegistry_registerServiceInternal(service_registry_pt registry, bundle_pt bundle, const char* serviceName, const void * serviceObject, celix_properties_t* dictionary, long reservedId, enum celix_service_type svcType, service_registration_pt *registration);
+static celix_status_t serviceRegistry_unregisterService(service_registry_pt registry, bundle_pt bundle, service_registration_pt registration);
+static bool serviceRegistry_tryRemoveServiceReference(service_registry_pt registry, service_reference_pt ref);
 static celix_status_t serviceRegistry_addHooks(service_registry_pt registry, const char* serviceName, const void *serviceObject, service_registration_pt registration);
 static celix_status_t serviceRegistry_removeHook(service_registry_pt registry, service_registration_pt registration);
 static void serviceRegistry_logWarningServiceReferenceUsageCount(service_registry_pt registry, bundle_pt bundle, service_reference_pt ref, size_t usageCount, size_t refCount);
-static celix_status_t serviceRegistry_getUsingBundles(service_registry_pt registry, service_registration_pt reg, array_list_pt *bundles);
+static celix_status_t serviceRegistry_getUsingBundles(service_registry_pt registry, service_registration_pt reg, celix_array_list_t** bundles);
 static celix_status_t serviceRegistry_getServiceReference_internal(service_registry_pt registry, bundle_pt owner, service_registration_pt registration, service_reference_pt *out);
 static void celix_serviceRegistry_serviceChanged(celix_service_registry_t *registry, celix_service_event_type_t eventType, service_registration_pt registration);
 static void serviceRegistry_callHooksForListenerFilter(service_registry_pt registry, celix_bundle_t *owner, const celix_filter_t *filter, bool removed);
@@ -52,44 +57,33 @@ static void celix_increasePendingRegisteredEvent(celix_service_registry_t *regis
 static void celix_decreasePendingRegisteredEvent(celix_service_registry_t *registry, long svcId);
 static void celix_waitForPendingRegisteredEvents(celix_service_registry_t *registry, long svcId);
 
-celix_status_t serviceRegistry_create(framework_pt framework, service_registry_pt *out) {
-	celix_status_t status;
+celix_service_registry_t* celix_serviceRegistry_create(framework_pt framework) {
+    celix_service_registry_t* reg = calloc(1, sizeof(*reg));
 
-	service_registry_pt reg = calloc(1, sizeof(*reg));
-	if (reg == NULL) {
-		status = CELIX_ENOMEM;
-	} else {
+    reg->callback.handle = reg;
+    reg->callback.getUsingBundles = (void *)serviceRegistry_getUsingBundles;
+    reg->callback.unregister = (void *) serviceRegistry_unregisterService;
+    reg->callback.tryRemoveServiceReference = (void *) serviceRegistry_tryRemoveServiceReference;
 
-        reg->callback.handle = reg;
-        reg->callback.getUsingBundles = (void *)serviceRegistry_getUsingBundles;
-        reg->callback.unregister = (void *) serviceRegistry_unregisterService;
+    reg->serviceRegistrations = hashMap_create(NULL, NULL, NULL, NULL);
+    reg->framework = framework;
+    reg->nextServiceId = 1L;
+    reg->serviceReferences = hashMap_create(NULL, NULL, NULL, NULL);
 
-		reg->serviceRegistrations = hashMap_create(NULL, NULL, NULL, NULL);
-		reg->framework = framework;
-        reg->nextServiceId = 1L;
-        reg->serviceReferences = hashMap_create(NULL, NULL, NULL, NULL);
+    reg->listenerHooks = celix_arrayList_create();
+    reg->serviceListeners = celix_arrayList_create();
 
-		reg->listenerHooks = celix_arrayList_create();
-		reg->serviceListeners = celix_arrayList_create();
+    celixThreadMutex_create(&reg->pendingRegisterEvents.mutex, NULL);
+    celixThreadCondition_init(&reg->pendingRegisterEvents.cond, NULL);
+    celixThreadRwlock_create(&reg->lock, NULL);
+    reg->pendingRegisterEvents.map = hashMap_create(NULL, NULL, NULL, NULL);
 
-		celixThreadMutex_create(&reg->pendingRegisterEvents.mutex, NULL);
-		celixThreadCondition_init(&reg->pendingRegisterEvents.cond, NULL);
-		reg->pendingRegisterEvents.map = hashMap_create(NULL, NULL, NULL, NULL);
 
-		status = celixThreadRwlock_create(&reg->lock, NULL);
-	}
-
-	if (status == CELIX_SUCCESS) {
-		*out = reg;
-	} else {
-		framework_logIfError(reg->framework->logger, status, NULL, "Cannot create service registry");
-	}
-
-	return status;
+	return reg;
 }
 
-celix_status_t serviceRegistry_destroy(service_registry_pt registry) {
-    celixThreadRwlock_writeLock(&registry->lock);
+void celix_serviceRegistry_destroy(celix_service_registry_t* registry) {
+    celixThreadRwlock_destroy(&registry->lock);
 
     //remove service listeners
     int size = celix_arrayList_size(registry->serviceListeners);
@@ -101,7 +95,7 @@ celix_status_t serviceRegistry_destroy(service_registry_pt registry) {
         celix_decreaseCountServiceListener(entry);
         celix_waitAndDestroyServiceListener(entry);
     }
-    arrayList_destroy(registry->serviceListeners);
+    celix_arrayList_destroy(registry->serviceListeners);
 
     //destroy service registration map
     size = hashMap_size(registry->serviceRegistrations);
@@ -146,78 +140,74 @@ celix_status_t serviceRegistry_destroy(service_registry_pt registry) {
     hashMap_destroy(registry->pendingRegisterEvents.map, false, false);
 
     free(registry);
-
-    return CELIX_SUCCESS;
 }
 
-celix_status_t serviceRegistry_getRegisteredServices(service_registry_pt registry, bundle_pt bundle, array_list_pt *services) {
-	celix_status_t status = CELIX_SUCCESS;
+celix_status_t serviceRegistry_getRegisteredServices(service_registry_pt registry, bundle_pt bundle, celix_array_list_t** services) {
+    celix_status_t status = CELIX_SUCCESS;
 
-	celixThreadRwlock_writeLock(&registry->lock);
+    celixThreadRwlock_writeLock(&registry->lock);
 
-	array_list_pt regs = (array_list_pt) hashMap_get(registry->serviceRegistrations, bundle);
-	if (regs != NULL) {
-		unsigned int i;
-		arrayList_create(services);
-		
-		for (i = 0; i < arrayList_size(regs); i++) {
-			service_registration_pt reg = arrayList_get(regs, i);
-			if (serviceRegistration_isValid(reg)) {
-				service_reference_pt reference = NULL;
-				status = serviceRegistry_getServiceReference_internal(registry, bundle, reg, &reference);
-				if (status == CELIX_SUCCESS) {
-					arrayList_add(*services, reference);
-				}
-			}
-		}
-	}
+    celix_array_list_t* regs = (celix_array_list_t*) hashMap_get(registry->serviceRegistrations, bundle);
+    if (regs != NULL) {
+        unsigned int i;
+        *services = celix_arrayList_create();
 
-	celixThreadRwlock_unlock(&registry->lock);
+        for (i = 0; i < celix_arrayList_size(regs); i++) {
+            service_registration_pt reg = celix_arrayList_get(regs, i);
+            service_reference_pt reference = NULL;
+            //assert(serviceRegistration_isValid(reg));
+            status = serviceRegistry_getServiceReference_internal(registry, bundle, reg, &reference);
+            if (status == CELIX_SUCCESS) {
+                celix_arrayList_add(*services, reference);
+            }
+        }
+    }
 
-	framework_logIfError(registry->framework->logger, status, NULL, "Cannot get registered services");
+    celixThreadRwlock_unlock(&registry->lock);
 
-	return status;
+    framework_logIfError(registry->framework->logger, status, NULL, "Cannot get registered services");
+
+    return status;
 }
 
-celix_status_t serviceRegistry_registerService(service_registry_pt registry, bundle_pt bundle, const char* serviceName, const void* serviceObject, properties_pt dictionary, service_registration_pt *registration) {
+celix_status_t serviceRegistry_registerService(service_registry_pt registry, bundle_pt bundle, const char* serviceName, const void* serviceObject, celix_properties_t* dictionary, service_registration_pt *registration) {
     return serviceRegistry_registerServiceInternal(registry, bundle, serviceName, serviceObject, dictionary, 0 /*TODO*/, CELIX_PLAIN_SERVICE, registration);
 }
 
-celix_status_t serviceRegistry_registerServiceFactory(service_registry_pt registry, bundle_pt bundle, const char* serviceName, service_factory_pt factory, properties_pt dictionary, service_registration_pt *registration) {
+celix_status_t serviceRegistry_registerServiceFactory(service_registry_pt registry, bundle_pt bundle, const char* serviceName, service_factory_pt factory, celix_properties_t* dictionary, service_registration_pt *registration) {
     return serviceRegistry_registerServiceInternal(registry, bundle, serviceName, (const void *) factory, dictionary, 0 /*TODO*/, CELIX_DEPRECATED_FACTORY_SERVICE, registration);
 }
 
-static celix_status_t serviceRegistry_registerServiceInternal(service_registry_pt registry, bundle_pt bundle, const char* serviceName, const void * serviceObject, properties_pt dictionary, long reservedId, enum celix_service_type svcType, service_registration_pt *registration) {
-	array_list_pt regs;
-	long svcId = reservedId > 0 ? reservedId : celix_serviceRegistry_nextSvcId(registry);
+static celix_status_t serviceRegistry_registerServiceInternal(service_registry_pt registry, bundle_pt bundle, const char* serviceName, const void * serviceObject, celix_properties_t* dictionary, long reservedId, enum celix_service_type svcType, service_registration_pt *registration) {
+    celix_array_list_t* regs;
+    long svcId = reservedId > 0 ? reservedId : celix_serviceRegistry_nextSvcId(registry);
 
-	celix_properties_setLong(dictionary, CELIX_FRAMEWORK_SERVICE_BUNDLE_ID, celix_bundle_getId(bundle));
+    celix_properties_setLong(dictionary, CELIX_FRAMEWORK_SERVICE_BUNDLE_ID, celix_bundle_getId(bundle));
 
-
-	if (svcType == CELIX_DEPRECATED_FACTORY_SERVICE) {
-	    celix_properties_set(dictionary, CELIX_FRAMEWORK_SERVICE_SCOPE, CELIX_FRAMEWORK_SERVICE_SCOPE_BUNDLE);
+    if (svcType == CELIX_DEPRECATED_FACTORY_SERVICE) {
+        celix_properties_set(dictionary, CELIX_FRAMEWORK_SERVICE_SCOPE, CELIX_FRAMEWORK_SERVICE_SCOPE_BUNDLE);
         *registration = serviceRegistration_createServiceFactory(registry->callback, bundle, serviceName,
                                                                  svcId, serviceObject,
                                                                  dictionary);
     } else if (svcType == CELIX_FACTORY_SERVICE) {
-	    celix_properties_set(dictionary, CELIX_FRAMEWORK_SERVICE_SCOPE, CELIX_FRAMEWORK_SERVICE_SCOPE_BUNDLE);
+        celix_properties_set(dictionary, CELIX_FRAMEWORK_SERVICE_SCOPE, CELIX_FRAMEWORK_SERVICE_SCOPE_BUNDLE);
         *registration = celix_serviceRegistration_createServiceFactory(registry->callback, bundle, serviceName, svcId, (celix_service_factory_t*)serviceObject, dictionary);
-	} else { //plain
-	    celix_properties_set(dictionary, CELIX_FRAMEWORK_SERVICE_SCOPE, CELIX_FRAMEWORK_SERVICE_SCOPE_SINGLETON);
-	    *registration = serviceRegistration_create(registry->callback, bundle, serviceName, svcId, serviceObject, dictionary);
-	}
-	//printf("Registering service %li with name %s\n", svcId, serviceName);
-
-    serviceRegistry_addHooks(registry, serviceName, serviceObject, *registration);
+    } else { //plain
+        celix_properties_set(dictionary, CELIX_FRAMEWORK_SERVICE_SCOPE, CELIX_FRAMEWORK_SERVICE_SCOPE_SINGLETON);
+        *registration = serviceRegistration_create(registry->callback, bundle, serviceName, svcId, serviceObject, dictionary);
+    }
+    //printf("Registering service %li with name %s\n", svcId, serviceName);
+    if (strcmp(OSGI_FRAMEWORK_LISTENER_HOOK_SERVICE_NAME, serviceName) == 0) {
+        serviceRegistry_addHooks(registry, serviceName, serviceObject, *registration);
+    }
 
 	celixThreadRwlock_writeLock(&registry->lock);
-	regs = (array_list_pt) hashMap_get(registry->serviceRegistrations, bundle);
+	regs = (celix_array_list_t*) hashMap_get(registry->serviceRegistrations, bundle);
 	if (regs == NULL) {
-		regs = NULL;
-		arrayList_create(&regs);
+		regs = celix_arrayList_create();
         hashMap_put(registry->serviceRegistrations, bundle, regs);
     }
-	arrayList_add(regs, *registration);
+    celix_arrayList_add(regs, *registration);
 
     //update pending register event
     celix_increasePendingRegisteredEvent(registry, svcId);
@@ -236,55 +226,56 @@ static celix_status_t serviceRegistry_registerServiceInternal(service_registry_p
 	return CELIX_SUCCESS;
 }
 
-celix_status_t serviceRegistry_unregisterService(service_registry_pt registry, bundle_pt bundle, service_registration_pt registration) {
-	// array_list_t clients;
-	celix_array_list_t *regs;
+static celix_status_t serviceRegistry_unregisterService(service_registry_pt registry,
+                                                        bundle_pt bundle,
+                                                        service_registration_pt registration) {
+    // array_list_t clients;
+    celix_array_list_t* regs;
 
-    //fprintf(stderr, "REG: Unregistering service registration with pointer %p\n", registration);
+    // fprintf(stderr, "REG: Unregistering service registration with pointer %p\n", registration);
 
     long svcId = serviceRegistration_getServiceId(registration);
-    const char *svcName = NULL;
+    const char* svcName = NULL;
     serviceRegistration_getServiceName(registration, &svcName);
-    //printf("Unregistering service %li with name %s\n", svcId, svcName);
+    // printf("Unregistering service %li with name %s\n", svcId, svcName);
 
-	serviceRegistry_removeHook(registry, registration);
+    if (strcmp(OSGI_FRAMEWORK_LISTENER_HOOK_SERVICE_NAME, svcName) == 0) {
+        serviceRegistry_removeHook(registry, registration);
+    }
 
-	celixThreadRwlock_writeLock(&registry->lock);
-	regs = (celix_array_list_t*) hashMap_get(registry->serviceRegistrations, bundle);
-	if (regs != NULL) {
-		arrayList_removeElement(regs, registration);
-        int size = arrayList_size(regs);
+    celixThreadRwlock_writeLock(&registry->lock);
+    regs = (celix_array_list_t*)hashMap_get(registry->serviceRegistrations, bundle);
+    if (regs != NULL) {
+        celix_arrayList_remove(regs, registration);
+        int size = celix_arrayList_size(regs);
         if (size == 0) {
             celix_arrayList_destroy(regs);
             hashMap_remove(registry->serviceRegistrations, bundle);
         }
-	}
-	celixThreadRwlock_unlock(&registry->lock);
+    }
+    celixThreadRwlock_unlock(&registry->lock);
 
-
-    //check and wait for pending register events
+    // check and wait for pending register events
     celix_waitForPendingRegisteredEvents(registry, svcId);
 
     celix_serviceRegistry_serviceChanged(registry, OSGI_FRAMEWORK_SERVICE_EVENT_UNREGISTERING, registration);
 
     celixThreadRwlock_readLock(&registry->lock);
-    //invalidate service references
+    // invalidate service references
     hash_map_iterator_pt iter = hashMapIterator_create(registry->serviceReferences);
     while (hashMapIterator_hasNext(iter)) {
         hash_map_pt refsMap = hashMapIterator_nextValue(iter);
-        service_reference_pt ref = refsMap != NULL ?
-                                   hashMap_get(refsMap, (void*)registration->serviceId) : NULL;
+        service_reference_pt ref = refsMap != NULL ? hashMap_get(refsMap, (void*)registration->serviceId) : NULL;
         if (ref != NULL) {
-            serviceReference_invalidate(ref);
+            serviceReference_invalidateCache(ref);
         }
     }
     hashMapIterator_destroy(iter);
-	celixThreadRwlock_unlock(&registry->lock);
-
-	serviceRegistration_invalidate(registration);
+    serviceRegistration_invalidate(registration);
+    celixThreadRwlock_unlock(&registry->lock);
     serviceRegistration_release(registration);
 
-	return CELIX_SUCCESS;
+    return CELIX_SUCCESS;
 }
 
 celix_status_t serviceRegistry_getServiceReference(service_registry_pt registry, bundle_pt owner,
@@ -303,7 +294,6 @@ static celix_status_t serviceRegistry_getServiceReference_internal(service_regis
                                                    service_registration_pt registration, service_reference_pt *out) {
 	//only call after locked registry RWlock
 	celix_status_t status = CELIX_SUCCESS;
-	bundle_pt bundle = NULL;
     service_reference_pt ref = NULL;
     hash_map_pt references = NULL;
 
@@ -316,10 +306,7 @@ static celix_status_t serviceRegistry_getServiceReference_internal(service_regis
     ref = hashMap_get(references, (void*)registration->serviceId);
 
     if (ref == NULL) {
-        status = serviceRegistration_getBundle(registration, &bundle);
-        if (status == CELIX_SUCCESS) {
-            status = serviceReference_create(registry->callback, owner, registration, &ref);
-        }
+        status = serviceReference_create(registry->callback, owner, registration, &ref);
         if (status == CELIX_SUCCESS) {
             hashMap_put(references, (void*)registration->serviceId, ref);
         }
@@ -337,67 +324,70 @@ static celix_status_t serviceRegistry_getServiceReference_internal(service_regis
 	return status;
 }
 
-celix_status_t serviceRegistry_getServiceReferences(service_registry_pt registry, bundle_pt owner, const char *serviceName, filter_pt filter, array_list_pt *out) {
-	celix_status_t status;
-	hash_map_iterator_pt iterator;
-    array_list_pt references = NULL;
-	array_list_pt matchingRegistrations = NULL;
+celix_status_t serviceRegistry_getServiceReferences(service_registry_pt registry,
+                                                    bundle_pt owner,
+                                                    const char* serviceName,
+                                                    celix_filter_t* filter,
+                                                    celix_array_list_t** out) {
     bool matchResult;
+    celix_autoptr(celix_array_list_t) references = celix_arrayList_create();
+    celix_autoptr(celix_array_list_t) matchingRegistrations = celix_arrayList_create();
 
-    status = arrayList_create(&references);
-    status = CELIX_DO_IF(status, arrayList_create(&matchingRegistrations));
+    if (!references || !matchingRegistrations) {
+        fw_log(registry->framework->logger, CELIX_LOG_LEVEL_ERROR, "Cannot create service references, out of memory");
+        return CELIX_ENOMEM;
+    }
 
+    celix_status_t status = CELIX_SUCCESS;
     celixThreadRwlock_readLock(&registry->lock);
-	iterator = hashMapIterator_create(registry->serviceRegistrations);
-	while (status == CELIX_SUCCESS && hashMapIterator_hasNext(iterator)) {
-		array_list_pt regs = (array_list_pt) hashMapIterator_nextValue(iterator);
-		unsigned int regIdx;
-		for (regIdx = 0; (regs != NULL) && regIdx < arrayList_size(regs); regIdx++) {
-			service_registration_pt registration = (service_registration_pt) arrayList_get(regs, regIdx);
-			properties_pt props = NULL;
+    hash_map_iterator_t iterator = hashMapIterator_construct(registry->serviceRegistrations);
+    while (status == CELIX_SUCCESS && hashMapIterator_hasNext(&iterator)) {
+        celix_array_list_t* regs = hashMapIterator_nextValue(&iterator);
+        unsigned int regIdx;
+        for (regIdx = 0; (regs != NULL) && regIdx < celix_arrayList_size(regs); regIdx++) {
+            service_registration_pt registration = celix_arrayList_get(regs, regIdx);
+            celix_properties_t* props = NULL;
 
-			status = serviceRegistration_getProperties(registration, &props);
-			if (status == CELIX_SUCCESS) {
-				bool matched = false;
-				matchResult = false;
-				if (filter != NULL) {
-					filter_match(filter, props, &matchResult);
-				}
-				if ((serviceName == NULL) && ((filter == NULL) || matchResult)) {
-					matched = true;
-				} else if (serviceName != NULL) {
-					const char *className = NULL;
-					matchResult = false;
-					serviceRegistration_getServiceName(registration, &className);
-					if (filter != NULL) {
-						filter_match(filter, props, &matchResult);
-					}
-					if ((strcmp(className, serviceName) == 0) && ((filter == NULL) || matchResult)) {
-						matched = true;
-					}
-				}
-				if (matched) {
-					if (serviceRegistration_isValid(registration)) {
-                        serviceRegistration_retain(registration);
-                        arrayList_add(matchingRegistrations, registration);
-					}
-				}
-			}
-		}
-	}
+            status = serviceRegistration_getProperties(registration, &props);
+            if (status == CELIX_SUCCESS) {
+                bool matched = false;
+                matchResult = false;
+                if (filter != NULL) {
+                    matchResult = celix_filter_match(filter, props);
+                }
+                if ((serviceName == NULL) && ((filter == NULL) || matchResult)) {
+                    matched = true;
+                } else if (serviceName != NULL) {
+                    const char* className = NULL;
+                    matchResult = false;
+                    serviceRegistration_getServiceName(registration, &className);
+                    if (filter != NULL) {
+                        matchResult = celix_filter_match(filter, props);
+                    }
+                    if ((strcmp(className, serviceName) == 0) && ((filter == NULL) || matchResult)) {
+                        matched = true;
+                    }
+                }
+                if (matched) {
+                    // assert(serviceRegistration_isValid(registration));
+                    serviceRegistration_retain(registration);
+                    celix_arrayList_add(matchingRegistrations, registration);
+                }
+            }
+        }
+    }
     celixThreadRwlock_unlock(&registry->lock);
-	hashMapIterator_destroy(iterator);
 
     if (status == CELIX_SUCCESS) {
         unsigned int i;
-        unsigned int size = arrayList_size(matchingRegistrations);
+        unsigned int size = celix_arrayList_size(matchingRegistrations);
 
         for (i = 0; i < size; i += 1) {
-            service_registration_pt reg = arrayList_get(matchingRegistrations, i);
+            service_registration_pt reg = celix_arrayList_get(matchingRegistrations, i);
             service_reference_pt reference = NULL;
             celix_status_t subStatus = serviceRegistry_getServiceReference(registry, owner, reg, &reference);
             if (subStatus == CELIX_SUCCESS) {
-                arrayList_add(references, reference);
+                celix_arrayList_add(references, reference);
             } else {
                 status = CELIX_BUNDLE_EXCEPTION;
             }
@@ -405,57 +395,36 @@ celix_status_t serviceRegistry_getServiceReferences(service_registry_pt registry
         }
     }
 
-    if(matchingRegistrations != NULL){
-    	arrayList_destroy(matchingRegistrations);
-    }
-
     if (status == CELIX_SUCCESS) {
-        *out = references;
+        *out = celix_steal_ptr(references);
     } else {
-        //TODO ungetServiceRefs
-        arrayList_destroy(references);
+        // TODO: test this branch using malloc mock
+        unsigned int size = celix_arrayList_size(references);
+        for (unsigned int i = 0; i < size; i++) {
+            serviceReference_release(celix_arrayList_get(references, i), NULL);
+        }
         framework_logIfError(registry->framework->logger, status, NULL, "Cannot get service references");
     }
-
-	return status;
-}
-
-celix_status_t serviceRegistry_retainServiceReference(service_registry_pt registry, bundle_pt bundle, service_reference_pt reference) {
-    celix_status_t status = CELIX_SUCCESS;
-    bundle_pt refBundle = NULL;
-    
-    celixThreadRwlock_writeLock(&registry->lock);
-    serviceReference_getOwner(reference, &refBundle);
-    if (refBundle == bundle) {
-        serviceReference_retain(reference);
-    } else {
-        status = CELIX_ILLEGAL_ARGUMENT;
-        fw_log(registry->framework->logger, CELIX_LOG_LEVEL_ERROR, "cannot retain a service reference from an other bundle (in ref %p) (provided %p).", refBundle, bundle);
-    }
-    celixThreadRwlock_unlock(&registry->lock);
 
     return status;
 }
 
-
-celix_status_t serviceRegistry_ungetServiceReference(service_registry_pt registry, bundle_pt bundle, service_reference_pt reference) {
-    celix_status_t status = CELIX_SUCCESS;
-    bool destroyed = false;
-    size_t count = 0;
-
+static bool serviceRegistry_tryRemoveServiceReference(service_registry_pt registry, service_reference_pt reference) {
+    size_t refCount = 0;
+    size_t usageCount = 0;
+    service_reference_pt ref = NULL;
     celixThreadRwlock_writeLock(&registry->lock);
-    serviceReference_getUsageCount(reference, &count);
-    serviceReference_release(reference, &destroyed);
-    if (destroyed) {
-
-        if (count > 0) {
-            serviceRegistry_logWarningServiceReferenceUsageCount(registry, bundle, reference, count, 0);
+    serviceReference_getReferenceCount(reference, &refCount);
+    if (refCount == 0) {
+        serviceReference_getUsageCount(reference, &usageCount);
+        if (usageCount > 0) {
+            serviceRegistry_logWarningServiceReferenceUsageCount(registry, reference->referenceOwner, reference,
+                                                                 usageCount, refCount);
         }
 
-        hash_map_pt refsMap = hashMap_get(registry->serviceReferences, bundle);
+        hash_map_pt refsMap = hashMap_get(registry->serviceReferences, reference->referenceOwner);
 
         unsigned long refId = 0UL;
-        service_reference_pt ref = NULL;
 
         if (refsMap != NULL) {
             hash_map_iterator_t iter = hashMapIterator_construct(refsMap);
@@ -474,23 +443,20 @@ celix_status_t serviceRegistry_ungetServiceReference(service_registry_pt registr
         }
 
         if (ref != NULL) {
-            hashMap_remove(refsMap, (void*)refId);
+            hashMap_remove(refsMap, (void *) refId);
             int size = hashMap_size(refsMap);
             if (size == 0) {
                 hashMap_destroy(refsMap, false, false);
-                hashMap_remove(registry->serviceReferences, bundle);
+                hashMap_remove(registry->serviceReferences, reference->referenceOwner);
             }
-        } else {
-            fw_log(registry->framework->logger, CELIX_LOG_LEVEL_FATAL, "Cannot find reference %p in serviceReferences map",
-                   reference);
         }
     }
     celixThreadRwlock_unlock(&registry->lock);
+    return refCount == 0 && ref != NULL;
 
-    return status;
 }
 
-static void serviceRegistry_logWarningServiceReferenceUsageCount(service_registry_pt registry __attribute__((unused)), bundle_pt bundle, service_reference_pt ref, size_t usageCount, size_t refCount) {
+static void serviceRegistry_logWarningServiceReferenceUsageCount(service_registry_pt registry, bundle_pt bundle, service_reference_pt ref, size_t usageCount, size_t refCount) {
     if (usageCount > 0) {
         fw_log(registry->framework->logger, CELIX_LOG_LEVEL_WARNING, "Service Reference destroyed with usage count is %zu, expected 0. Look for missing bundleContext_ungetService calls.", usageCount);
     }
@@ -503,7 +469,7 @@ static void serviceRegistry_logWarningServiceReferenceUsageCount(service_registr
         const char* service_name = "unknown";
         const char* bundle_provider_name = "unknown";
         if (refCount > 0 && ref != NULL) {
-            serviceReference_getProperty(ref, OSGI_FRAMEWORK_OBJECTCLASS, &service_name);
+            serviceReference_getProperty(ref, CELIX_FRAMEWORK_SERVICE_NAME, &service_name);
             service_registration_pt reg = NULL;
             bundle_pt providedBnd = NULL;
             serviceReference_getServiceRegistration(ref, &reg);
@@ -537,10 +503,6 @@ celix_status_t serviceRegistry_clearReferencesFor(service_registry_pt registry, 
             serviceReference_getReferenceCount(ref, &refCount);
             serviceRegistry_logWarningServiceReferenceUsageCount(registry, bundle, ref, usageCount, refCount);
 
-            while (usageCount > 0) {
-                serviceReference_decreaseUsage(ref, &usageCount);
-            }
-
             bool destroyed = false;
             while (!destroyed) {
                 serviceReference_release(ref, &destroyed);
@@ -555,187 +517,108 @@ celix_status_t serviceRegistry_clearReferencesFor(service_registry_pt registry, 
     return status;
 }
 
+celix_status_t
+serviceRegistry_getServicesInUse(service_registry_pt registry, bundle_pt bundle, celix_array_list_t** out) {
+    celix_array_list_t* result = celix_arrayList_create();
 
-celix_status_t serviceRegistry_getServicesInUse(service_registry_pt registry, bundle_pt bundle, array_list_pt *out) {
-
-    array_list_pt result = NULL;
-    arrayList_create(&result);
-
-    //LOCK
+    // LOCK
     celixThreadRwlock_readLock(&registry->lock);
 
     hash_map_pt refsMap = hashMap_get(registry->serviceReferences, bundle);
 
-    if(refsMap) {
+    if (refsMap) {
         hash_map_iterator_pt iter = hashMapIterator_create(refsMap);
         while (hashMapIterator_hasNext(iter)) {
             service_reference_pt ref = hashMapIterator_nextValue(iter);
-            arrayList_add(result, ref);
+            celix_arrayList_add(result, ref);
         }
         hashMapIterator_destroy(iter);
     }
 
-    //UNLOCK
+    // UNLOCK
     celixThreadRwlock_unlock(&registry->lock);
 
     *out = result;
 
-	return CELIX_SUCCESS;
+    return CELIX_SUCCESS;
 }
 
-celix_status_t serviceRegistry_getService(service_registry_pt registry, bundle_pt bundle, service_reference_pt reference, const void **out) {
-	celix_status_t status = CELIX_SUCCESS;
-	service_registration_pt registration = NULL;
-    size_t count = 0;
-    const void *service = NULL;
-    bool valid = false;
+static celix_status_t serviceRegistry_addHooks(service_registry_pt registry, const char* serviceName, const void* serviceObject, service_registration_pt registration) {
+    celix_status_t status = CELIX_SUCCESS;
 
-
-    celixThreadRwlock_readLock(&registry->lock);
-    serviceReference_getServiceRegistration(reference, &registration);
-    valid = serviceRegistration_isValid(registration);
-    if (valid) {
-        serviceRegistration_retain(registration);
-        serviceReference_increaseUsage(reference, &count);
-        if (count == 1) {
-            serviceRegistration_getService(registration, bundle, &service);
-            serviceReference_setService(reference, service);
-        }
-    }
-    celixThreadRwlock_unlock(&registry->lock);
-    if(!valid) {
-        *out = NULL;
-        return status;
-    }
-
-    serviceRegistration_release(registration);
-
-    /* NOTE the out argument of sr_getService should be 'const void**'
-       To ensure backwards compatibility a cast is made instead.
-    */
-    serviceReference_getService(reference, (void **)out);
-
-	return status;
-}
-
-celix_status_t serviceRegistry_ungetService(service_registry_pt registry, bundle_pt bundle, service_reference_pt reference, bool *result) {
-    service_registration_pt reg = NULL;
-    const void *service = NULL;
-    size_t count = 0;
-
-    celixThreadRwlock_readLock(&registry->lock);
-    celixThreadRwlock_unlock(&registry->lock);
-
-    celix_status_t status = serviceReference_decreaseUsage(reference, &count);
-    if (count == 0) {
-        /*NOTE the argument service of sr_getService should be 'const void**'
-          To ensure backwards compatibility a cast is made instead.
-          */
-        serviceReference_getService(reference, (void**)&service);
-        serviceReference_getServiceRegistration(reference, &reg);
-        if (reg != NULL) {
-            serviceRegistration_ungetService(reg, bundle, &service);
-        }
-    }
-
-	return status;
-}
-
-static celix_status_t serviceRegistry_addHooks(service_registry_pt registry, const char* serviceName, const void* serviceObject __attribute__((unused)), service_registration_pt registration) {
-	celix_status_t status = CELIX_SUCCESS;
-
-	celix_bundle_t* bnd = NULL;
-	celix_bundle_context_t* ctx = NULL;
-	serviceRegistration_getBundle(registration, &bnd);
-	bundle_getContext(bnd, &ctx);
-
-    struct listener_hook_info info;
-    info.context = ctx;
-    info.removed = false;
+    struct listener_hook_info info = { .context = NULL, .filter = NULL, .removed = false };
     celix_array_list_t* infos = NULL;
     celix_array_list_t* listeners = NULL;
     celix_service_registry_listener_hook_entry_t* entry = NULL;
 
 
-	if (strcmp(OSGI_FRAMEWORK_LISTENER_HOOK_SERVICE_NAME, serviceName) == 0) {
-	    infos = celix_arrayList_create();
-	    celix_arrayList_add(infos, &info);
-        listeners = celix_arrayList_create();
+    infos = celix_arrayList_create();
+    celix_arrayList_add(infos, &info);
+    listeners = celix_arrayList_create();
 
-        celixThreadRwlock_writeLock(&registry->lock);
-        long svcId = serviceRegistration_getServiceId(registration);
-        entry = celix_createHookEntry(svcId, (celix_listener_hook_service_t*)serviceObject);
-        celix_increaseCountHook(entry);
-		arrayList_add(registry->listenerHooks, entry);
+    celixThreadRwlock_writeLock(&registry->lock);
+    long svcId = serviceRegistration_getServiceId(registration);
+    entry = celix_createHookEntry(svcId, (celix_listener_hook_service_t*)serviceObject);
+    celix_increaseCountHook(entry);
+    celix_arrayList_add(registry->listenerHooks, entry);
 
-		for (int i = 0; i < celix_arrayList_size(registry->serviceListeners); ++i) {
-            celix_service_registry_service_listener_entry_t *listenerEntry = celix_arrayList_get(registry->serviceListeners, i);
-            celix_increaseCountServiceListener(listenerEntry);
-            celix_arrayList_add(listeners, listenerEntry);
-		}
-		celixThreadRwlock_unlock(&registry->lock);
-	}
+    for (int i = 0; i < celix_arrayList_size(registry->serviceListeners); ++i) {
+        celix_service_registry_service_listener_entry_t *listenerEntry = celix_arrayList_get(registry->serviceListeners, i);
+        celix_increaseCountServiceListener(listenerEntry);
+        celix_arrayList_add(listeners, listenerEntry);
+    }
+    celixThreadRwlock_unlock(&registry->lock);
 
-	if (infos != NULL && listeners != NULL) {
-        for (int i = 0; i < arrayList_size(listeners); ++i) {
-            celix_service_registry_service_listener_entry_t *listenerEntry = celix_arrayList_get(listeners, i);
-            info.filter = celix_filter_getFilterString(listenerEntry->filter);
-            entry->hook->added(entry->hook->handle, infos);
-            celix_decreaseCountServiceListener(listenerEntry);
-        }
-        celix_decreaseCountHook(entry);
-        celix_arrayList_destroy(listeners);
-        celix_arrayList_destroy(infos);
-	}
+    for (int i = 0; i < celix_arrayList_size(listeners); ++i) {
+        celix_service_registry_service_listener_entry_t *listenerEntry = celix_arrayList_get(listeners, i);
+        info.context = celix_bundle_getContext(listenerEntry->bundle);
+        info.filter = celix_filter_getFilterString(listenerEntry->filter);
+        entry->hook->added(entry->hook->handle, infos);
+        celix_decreaseCountServiceListener(listenerEntry);
+    }
+    celix_decreaseCountHook(entry);
+    celix_arrayList_destroy(listeners);
+    celix_arrayList_destroy(infos);
 
-	return status;
+    return status;
 }
 
 static celix_status_t serviceRegistry_removeHook(service_registry_pt registry, service_registration_pt registration) {
-	celix_status_t status = CELIX_SUCCESS;
-	const char* serviceName = NULL;
+    celix_status_t status = CELIX_SUCCESS;
 
-    celix_bundle_t* bnd = NULL;
-    celix_bundle_context_t* ctx = NULL;
-    serviceRegistration_getBundle(registration, &bnd);
-    bundle_getContext(bnd, &ctx);
-    serviceRegistration_getServiceName(registration, &serviceName);
     long svcId = serviceRegistration_getServiceId(registration);
 
-    struct listener_hook_info info;
-    info.context = ctx;
-    info.removed = true;
+    struct listener_hook_info info = { .context = NULL, .filter = NULL, .removed = true };
     celix_array_list_t* infos = NULL;
     celix_array_list_t* listeners = NULL;
     celix_service_registry_listener_hook_entry_t *removedEntry = NULL;
 
-	if (strcmp(OSGI_FRAMEWORK_LISTENER_HOOK_SERVICE_NAME, serviceName) == 0) {
-        celixThreadRwlock_writeLock(&registry->lock);
-        for (int i = 0; i < celix_arrayList_size(registry->listenerHooks); ++i) {
-            celix_service_registry_listener_hook_entry_t *visit = celix_arrayList_get(registry->listenerHooks, i);
-            if (visit->svcId == svcId) {
-                removedEntry = visit;
-                celix_arrayList_removeAt(registry->listenerHooks, i);
-                celix_increaseCountHook(removedEntry);
-                break;
-            }
+    celixThreadRwlock_writeLock(&registry->lock);
+    for (int i = 0; i < celix_arrayList_size(registry->listenerHooks); ++i) {
+        celix_service_registry_listener_hook_entry_t *visit = celix_arrayList_get(registry->listenerHooks, i);
+        if (visit->svcId == svcId) {
+            removedEntry = visit;
+            celix_arrayList_removeAt(registry->listenerHooks, i);
+            celix_increaseCountHook(removedEntry);
+            break;
         }
-        if (removedEntry != NULL) {
-            infos = celix_arrayList_create();
-            celix_arrayList_add(infos, &info);
-            listeners = celix_arrayList_create();
-            for (int i = 0; i < celix_arrayList_size(registry->serviceListeners); ++i) {
-                celix_service_registry_service_listener_entry_t *listenerEntry = celix_arrayList_get(registry->serviceListeners, i);
-                celix_increaseCountServiceListener(listenerEntry);
-                celix_arrayList_add(listeners, listenerEntry);
-            }
+    }
+    if (removedEntry != NULL) {
+        infos = celix_arrayList_create();
+        celix_arrayList_add(infos, &info);
+        listeners = celix_arrayList_create();
+        for (int i = 0; i < celix_arrayList_size(registry->serviceListeners); ++i) {
+            celix_service_registry_service_listener_entry_t *listenerEntry = celix_arrayList_get(registry->serviceListeners, i);
+            celix_increaseCountServiceListener(listenerEntry);
+            celix_arrayList_add(listeners, listenerEntry);
         }
-        celixThreadRwlock_unlock(&registry->lock);
-	}
+    }
+    celixThreadRwlock_unlock(&registry->lock);
 
-	if (removedEntry != NULL) {
-        for (int i = 0; i < arrayList_size(listeners); ++i) {
+    if (removedEntry != NULL) {
+        for (int i = 0; i < celix_arrayList_size(listeners); ++i) {
             celix_service_registry_service_listener_entry_t *listenerEntry = celix_arrayList_get(listeners, i);
+            info.context = celix_bundle_getContext(listenerEntry->bundle);
             info.filter = celix_filter_getFilterString(listenerEntry->filter);
             removedEntry->hook->removed(removedEntry->hook->handle, infos);
             celix_decreaseCountServiceListener(listenerEntry);
@@ -745,14 +628,13 @@ static celix_status_t serviceRegistry_removeHook(service_registry_pt registry, s
         celix_arrayList_destroy(infos);
 
         celix_waitAndDestroyHookEntry(removedEntry);
-	}
+    }
 
-	return status;
+    return status;
 }
 
 static void serviceRegistry_callHooksForListenerFilter(service_registry_pt registry, celix_bundle_t *owner, const celix_filter_t *filter, bool removed) {
-    celix_bundle_context_t *ctx;
-    bundle_getContext(owner, &ctx);
+    celix_bundle_context_t *ctx = celix_bundle_getContext(owner);
 
     struct listener_hook_info info;
     info.context = ctx;
@@ -764,9 +646,9 @@ static void serviceRegistry_callHooksForListenerFilter(service_registry_pt regis
     celix_array_list_t *hookRegistrations = celix_arrayList_create();
 
     celixThreadRwlock_readLock(&registry->lock);
-    unsigned size = arrayList_size(registry->listenerHooks);
+    unsigned size = celix_arrayList_size(registry->listenerHooks);
     for (int i = 0; i < size; ++i) {
-        celix_service_registry_listener_hook_entry_t* entry = arrayList_get(registry->listenerHooks, i);
+        celix_service_registry_listener_hook_entry_t* entry = celix_arrayList_get(registry->listenerHooks, i);
         if (entry != NULL) {
             celix_increaseCountHook(entry); //increate use count to ensure the hook cannot be removed, untill used
             celix_arrayList_add(hookRegistrations, entry);
@@ -774,7 +656,7 @@ static void serviceRegistry_callHooksForListenerFilter(service_registry_pt regis
     }
     celixThreadRwlock_unlock(&registry->lock);
 
-    for (int i = 0; i < arrayList_size(hookRegistrations); ++i) {
+    for (int i = 0; i < celix_arrayList_size(hookRegistrations); ++i) {
         celix_service_registry_listener_hook_entry_t* entry = celix_arrayList_get(hookRegistrations, i);
         if (removed) {
             entry->hook->removed(entry->hook->handle, infos);
@@ -789,41 +671,36 @@ static void serviceRegistry_callHooksForListenerFilter(service_registry_pt regis
 
 size_t serviceRegistry_nrOfHooks(service_registry_pt registry) {
     celixThreadRwlock_readLock(&registry->lock);
-    unsigned size = arrayList_size(registry->listenerHooks);
+    unsigned size = celix_arrayList_size(registry->listenerHooks);
     celixThreadRwlock_unlock(&registry->lock);
     return (size_t) size;
 }
 
-static celix_status_t serviceRegistry_getUsingBundles(service_registry_pt registry, service_registration_pt registration, array_list_pt *out) {
-    celix_status_t status;
-    array_list_pt bundles = NULL;
+static celix_status_t serviceRegistry_getUsingBundles(service_registry_pt registry, service_registration_pt registration, celix_array_list_t** out) {
+    celix_array_list_t* bundles = NULL;
     hash_map_iterator_pt iter;
 
-    status = arrayList_create(&bundles);
-    if (status == CELIX_SUCCESS) {
-        celixThreadRwlock_readLock(&registry->lock);
-        iter = hashMapIterator_create(registry->serviceReferences);
-        while (hashMapIterator_hasNext(iter)) {
-            hash_map_entry_pt entry = hashMapIterator_nextEntry(iter);
-            bundle_pt registrationUser = hashMapEntry_getKey(entry);
-            hash_map_pt regMap = hashMapEntry_getValue(entry);
-            if (hashMap_containsKey(regMap, (void*)registration->serviceId)) {
-                arrayList_add(bundles, registrationUser);
-            }
-        }
-        hashMapIterator_destroy(iter);
-        celixThreadRwlock_unlock(&registry->lock);
+    bundles = celix_arrayList_create();
+    if (bundles == NULL) {
+        return CELIX_ENOMEM;
     }
 
-    if (status == CELIX_SUCCESS) {
-        *out = bundles;
-    } else {
-        if (bundles != NULL) {
-            arrayList_destroy(bundles);
+    celixThreadRwlock_readLock(&registry->lock);
+    iter = hashMapIterator_create(registry->serviceReferences);
+    while (hashMapIterator_hasNext(iter)) {
+        hash_map_entry_pt entry = hashMapIterator_nextEntry(iter);
+        bundle_pt registrationUser = hashMapEntry_getKey(entry);
+        hash_map_pt regMap = hashMapEntry_getValue(entry);
+        if (hashMap_containsKey(regMap, (void*)registration->serviceId)) {
+            celix_arrayList_add(bundles, registrationUser);
         }
     }
+    hashMapIterator_destroy(iter);
+    celixThreadRwlock_unlock(&registry->lock);
 
-    return status;
+    *out = bundles;
+
+    return CELIX_SUCCESS;
 }
 
 celix_status_t
@@ -936,17 +813,15 @@ char* celix_serviceRegistry_createFilterFor(celix_service_registry_t* registry, 
         serviceName = "*";
     }
 
-    char* versionRange = NULL;
+    celix_autofree char* versionRange = NULL;
     if (versionRangeStr != NULL) {
-        version_range_pt range;
-        celix_status_t status = versionRange_parse(versionRangeStr, &range);
-        if(status != CELIX_SUCCESS) {
+        celix_autoptr(celix_version_range_t) range = celix_versionRange_parse(versionRangeStr);
+        if(range == NULL) {
             celix_framework_log(registry->framework->logger, CELIX_LOG_LEVEL_ERROR, __FUNCTION__, __BASE_FILE__, __LINE__,
                           "Error incorrect version range.");
             return NULL;
         }
-        versionRange = versionRange_createLDAPFilter(range, CELIX_FRAMEWORK_SERVICE_VERSION);
-        versionRange_destroy(range);
+        versionRange = celix_versionRange_createLDAPFilter(range, CELIX_FRAMEWORK_SERVICE_VERSION);
         if (versionRange == NULL) {
             celix_framework_log(registry->framework->logger, CELIX_LOG_LEVEL_ERROR, __FUNCTION__, __BASE_FILE__, __LINE__,
                           "Error creating LDAP filter.");
@@ -956,45 +831,41 @@ char* celix_serviceRegistry_createFilterFor(celix_service_registry_t* registry, 
 
     //setting filter
     if (additionalFilterIn != NULL && versionRange != NULL) {
-        asprintf(&filter, "(&(%s=%s)%s%s)", OSGI_FRAMEWORK_OBJECTCLASS, serviceName, versionRange, additionalFilterIn);
+        asprintf(&filter, "(&(%s=%s)%s%s)", CELIX_FRAMEWORK_SERVICE_NAME, serviceName, versionRange, additionalFilterIn);
     } else if (versionRange != NULL) {
-        asprintf(&filter, "(&(%s=%s)%s)", OSGI_FRAMEWORK_OBJECTCLASS, serviceName, versionRange);
+        asprintf(&filter, "(&(%s=%s)%s)", CELIX_FRAMEWORK_SERVICE_NAME, serviceName, versionRange);
     } else if (additionalFilterIn != NULL) {
-        asprintf(&filter, "(&(%s=%s)%s)", OSGI_FRAMEWORK_OBJECTCLASS, serviceName, additionalFilterIn);
+        asprintf(&filter, "(&(%s=%s)%s)", CELIX_FRAMEWORK_SERVICE_NAME, serviceName, additionalFilterIn);
     } else {
-        asprintf(&filter, "(&(%s=%s))", OSGI_FRAMEWORK_OBJECTCLASS, serviceName);
-    }
-
-    if (versionRange != NULL){
-        free(versionRange);
+        asprintf(&filter, "(&(%s=%s))", CELIX_FRAMEWORK_SERVICE_NAME, serviceName);
     }
 
     return filter;
 }
 
-static int celix_serviceRegistry_compareRegistrations(const void *a, const void *b) {
-    const service_registration_t* regA = a;
-    const service_registration_t* regB = b;
+static int celix_serviceRegistry_compareRegistrations(celix_array_list_entry_t a, celix_array_list_entry_t b) {
+    const service_registration_t* regA = a.voidPtrVal;
+    const service_registration_t* regB = b.voidPtrVal;
 
     celix_properties_t* propsA = NULL;
     celix_properties_t* propsB = NULL;
     serviceRegistration_getProperties((service_registration_t*)regA, &propsA);
     serviceRegistration_getProperties((service_registration_t*)regB, &propsB);
 
-    long servIdA = celix_properties_getAsLong(propsA, OSGI_FRAMEWORK_SERVICE_ID, 0);
-    long servIdB = celix_properties_getAsLong(propsB, OSGI_FRAMEWORK_SERVICE_ID, 0);
+    long servIdA = celix_properties_getAsLong(propsA, CELIX_FRAMEWORK_SERVICE_ID, 0);
+    long servIdB = celix_properties_getAsLong(propsB, CELIX_FRAMEWORK_SERVICE_ID, 0);
 
-    long servRankingA = celix_properties_getAsLong(propsA, OSGI_FRAMEWORK_SERVICE_RANKING, 0);
-    long servRankingB = celix_properties_getAsLong(propsB, OSGI_FRAMEWORK_SERVICE_RANKING, 0);
+    long servRankingA = celix_properties_getAsLong(propsA, CELIX_FRAMEWORK_SERVICE_RANKING, 0);
+    long servRankingB = celix_properties_getAsLong(propsB, CELIX_FRAMEWORK_SERVICE_RANKING, 0);
 
     return celix_utils_compareServiceIdsAndRanking(servIdA, servRankingA, servIdB, servRankingB);
 }
 
-celix_array_list_t* celix_serviceRegisrty_findServices(
+celix_array_list_t* celix_serviceRegistry_findServices(
         celix_service_registry_t* registry,
         const char* filterStr) {
 
-    celix_filter_t* filter = celix_filter_create(filterStr);
+    celix_autoptr(celix_filter_t) filter = celix_filter_create(filterStr);
     if (filter == NULL) {
         celix_framework_log(registry->framework->logger, CELIX_LOG_LEVEL_ERROR, __FUNCTION__, __BASE_FILE__, __LINE__,
                       "Error incorrect filter.");
@@ -1021,7 +892,7 @@ celix_array_list_t* celix_serviceRegisrty_findServices(
 
     //sort matched registration and add the svc id to the result list.
     if (celix_arrayList_size(matchedRegistrations) > 1) {
-        celix_arrayList_sort(matchedRegistrations, celix_serviceRegistry_compareRegistrations);
+        celix_arrayList_sortEntries(matchedRegistrations, celix_serviceRegistry_compareRegistrations);
     }
     for (int i = 0; i < celix_arrayList_size(matchedRegistrations); ++i) {
         service_registration_t* reg = celix_arrayList_get(matchedRegistrations, i);
@@ -1029,7 +900,6 @@ celix_array_list_t* celix_serviceRegisrty_findServices(
     }
     celixThreadRwlock_unlock(&registry->lock);
 
-    celix_filter_destroy(filter);
     celix_arrayList_destroy(matchedRegistrations);
     return result;
 }
@@ -1097,6 +967,7 @@ celix_status_t celix_serviceRegistry_addServiceListener(celix_service_registry_t
         filter = celix_filter_create(stringFilter);
         if (filter == NULL) {
             fw_log(registry->framework->logger, CELIX_LOG_LEVEL_ERROR, "Cannot add service listener filter '%s' is invalid", stringFilter);
+            celix_framework_logTssErrors(registry->framework->logger, CELIX_LOG_LEVEL_ERROR);
             return CELIX_ILLEGAL_ARGUMENT;
         }
     }
@@ -1117,13 +988,12 @@ celix_status_t celix_serviceRegistry_addServiceListener(celix_service_registry_t
     //find already registered services
     hash_map_iterator_t iter = hashMapIterator_construct(registry->serviceRegistrations);
     while (hashMapIterator_hasNext(&iter)) {
-        celix_array_list_t *regs = (array_list_pt) hashMapIterator_nextValue(&iter);
+        celix_array_list_t *regs = (celix_array_list_t*) hashMapIterator_nextValue(&iter);
         for (int regIdx = 0; (regs != NULL) && regIdx < celix_arrayList_size(regs); ++regIdx) {
             service_registration_pt registration = celix_arrayList_get(regs, regIdx);
-            properties_pt props = NULL;
+            celix_properties_t* props = NULL;
             serviceRegistration_getProperties(registration, &props);
             if (celix_filter_match(filter, props)) {
-                serviceRegistration_retain(registration);
                 long svcId = serviceRegistration_getServiceId(registration);
                 service_reference_pt ref = NULL;
                 serviceRegistry_getServiceReference_internal(registry, bundle, registration, &ref);
@@ -1148,11 +1018,6 @@ celix_status_t celix_serviceRegistry_addServiceListener(celix_service_registry_t
         event.type = OSGI_FRAMEWORK_SERVICE_EVENT_REGISTERED;
         listener->serviceChanged(listener->handle, &event);
         serviceReference_release(ref, NULL);
-
-        service_registration_t* reg = NULL;
-        serviceReference_getServiceRegistration(ref, &reg);
-        serviceRegistration_release(reg);
-
         //update pending register event count
         celix_decreasePendingRegisteredEvent(registry, svcId);
     }
@@ -1209,7 +1074,7 @@ static void celix_serviceRegistry_serviceChanged(celix_service_registry_t *regis
         bool matchResult = false;
         serviceRegistration_getProperties(registration, &props);
         if (entry->filter != NULL) {
-            filter_match(entry->filter, props, &matchResult);
+            matchResult = celix_filter_match(entry->filter, props);
         }
         matched = (entry->filter == NULL) || matchResult;
         if (matched) {
@@ -1237,7 +1102,7 @@ static void celix_serviceRegistry_serviceChanged(celix_service_registry_t *regis
         event.type = eventType;
         event.reference = reference;
         entry->listener->serviceChanged(entry->listener->handle, &event);
-        serviceRegistry_ungetServiceReference(registry, entry->bundle, reference);
+        serviceReference_release(reference, NULL);
         celix_decreaseCountServiceListener(entry); //decrease usage, so that the listener can be destroyed (if use count is now 0)
     }
     celix_arrayList_destroy(matchedEntries);
@@ -1310,6 +1175,7 @@ void celix_serviceRegistry_unregisterService(celix_service_registry_t* registry,
             service_registration_t *entry = celix_arrayList_get(registrations, i);
             if (serviceRegistration_getServiceId(entry) == serviceId) {
                 reg = entry;
+                serviceRegistration_retain(reg); // protect against concurrently unregistering the same serviceId multiple times
                 break;
             }
         }
@@ -1318,6 +1184,7 @@ void celix_serviceRegistry_unregisterService(celix_service_registry_t* registry,
 
     if (reg != NULL) {
         serviceRegistration_unregister(reg);
+        serviceRegistration_release(reg);
     } else {
         fw_log(registry->framework->logger, CELIX_LOG_LEVEL_ERROR, "Cannot unregister service for service id %li. This id is not present or owned by the provided bundle (bnd id %li)", serviceId, celix_bundle_getId(bnd));
     }

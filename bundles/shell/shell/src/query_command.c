@@ -17,16 +17,17 @@
  *under the License.
  */
 
+#include <ctype.h>
 #include <string.h>
 #include <stdlib.h>
-#include <celix_api.h>
 
-#include "celix_shell_constants.h"
-#include "celix_bundle_context.h"
-#include "std_commands.h"
 #include "celix_bundle.h"
-
-
+#include "celix_bundle_context.h"
+#include "celix_constants.h"
+#include "celix_framework.h"
+#include "celix_shell_constants.h"
+#include "celix_utils.h"
+#include "std_commands.h"
 
 struct query_options {
     bool useColors;
@@ -95,18 +96,10 @@ static void queryCommand_callback(void *handle, const celix_bundle_t *bnd) {
                 queryCommand_printBundleHeader(data->sout, bnd, &printBundleCalled);
                 fprintf(data->sout, "|- Provided service '%s' [id = %li]\n", entry->serviceName, entry->serviceId);
                 if (data->opts->verbose) {
-                    const char *cmpUUID = celix_properties_get(entry->serviceProperties, "component.uuid", NULL);
-                    if (cmpUUID != NULL) {
-                        //TODO add context to opts
-                        //TODO add celix_dependencyManager_createInfoForUUID()                    }
-                        //TODO print component name
-                    }
                     fprintf(data->sout, "   |- Is factory: %s\n", entry->factory ? "true" : "false");
                     fprintf(data->sout, "   |- Properties:\n");
-                    const char *key;
-                    CELIX_PROPERTIES_FOR_EACH(entry->serviceProperties, key) {
-                        const char *val = celix_properties_get(entry->serviceProperties, key, "!ERROR!");
-                        fprintf(data->sout, "      |- %20s = %s\n", key, val);
+                    CELIX_PROPERTIES_ITERATE(entry->serviceProperties, iter) {
+                        fprintf(data->sout, "      |- %20s = %s\n", iter.key, iter.entry.value);
                     }
                 }
             }
@@ -126,7 +119,7 @@ static void queryCommand_callback(void *handle, const celix_bundle_t *bnd) {
                 }
             }
         }
-        celix_bundle_destroyServiceTrackerList(trackers);
+        celix_arrayList_destroy(trackers);
     }
 
     if (printBundleCalled) {
@@ -136,7 +129,7 @@ static void queryCommand_callback(void *handle, const celix_bundle_t *bnd) {
 
 
 static void queryCommand_listServicesForBundle(celix_bundle_context_t *ctx, long bndId, struct bundle_callback_data *data, const struct query_options *opts, FILE *sout, FILE *serr) {
-    bool called = celix_bundleContext_useBundle(ctx, bndId, data, queryCommand_callback);
+    bool called = celix_framework_useBundle(celix_bundleContext_getFramework(ctx), true, bndId, data, queryCommand_callback);
     if (!called) {
         fprintf(serr, "Bundle %li not installed!", bndId);
     }
@@ -149,9 +142,13 @@ static void queryCommand_listServices(celix_bundle_context_t *ctx, const struct 
     data.nrOfProvidedServicesFound = 0;
     data.nrOfRequestedServicesFound = 0;
 
-    if (opts->bndId >= 0L) {
+    if (opts->bndId >= CELIX_FRAMEWORK_BUNDLE_ID) {
         queryCommand_listServicesForBundle(ctx, opts->bndId, &data, opts, sout, serr);
     } else {
+        //query framework bundle
+        queryCommand_listServicesForBundle(ctx, CELIX_FRAMEWORK_BUNDLE_ID, &data, opts, sout, serr);
+
+        //query rest of the bundles
         celix_array_list_t *bundleIds = celix_bundleContext_listBundles(ctx);
         for (int i = 0; i < celix_arrayList_size(bundleIds); ++i) {
             long bndId = celix_arrayList_getLong(bundleIds, i);
@@ -171,7 +168,7 @@ static void queryCommand_listServices(celix_bundle_context_t *ctx, const struct 
 }
 
 
-bool queryCommand_execute(void *_ptr, const char *command_line_str, FILE *sout, FILE *serr __attribute__((unused))) {
+bool queryCommand_execute(void *_ptr, const char *command_line_str, FILE *sout, FILE *serr) {
     bundle_context_t* ctx = _ptr;
 
     char *commandLine = celix_utils_strdup(command_line_str); //note command_line_str should be treated as const.
@@ -184,17 +181,14 @@ bool queryCommand_execute(void *_ptr, const char *command_line_str, FILE *sout, 
 
     opts.nameQueries = celix_arrayList_create();
     opts.filterQueries = celix_arrayList_create();
-
-    const char* config = celix_bundleContext_getProperty(ctx, CELIX_SHELL_USE_ANSI_COLORS, CELIX_SHELL_USE_ANSI_COLORS_DEFAULT_VALUE);
-    opts.useColors = config != NULL && strncmp("true", config, 5) == 0;
-
+    opts.useColors = celix_bundleContext_getPropertyAsBool(ctx, CELIX_SHELL_USE_ANSI_COLORS, CELIX_SHELL_USE_ANSI_COLORS_DEFAULT_VALUE);
 
     bool validCommand = true;
     char *sub_str = NULL;
     char *save_ptr = NULL;
 
-    strtok_r(commandLine, OSGI_SHELL_COMMAND_SEPARATOR, &save_ptr);
-    sub_str = strtok_r(NULL, OSGI_SHELL_COMMAND_SEPARATOR, &save_ptr);
+    strtok_r(commandLine, CELIX_SHELL_COMMAND_SEPARATOR, &save_ptr);
+    sub_str = strtok_r(NULL, CELIX_SHELL_COMMAND_SEPARATOR, &save_ptr);
     while (sub_str != NULL) {
         if (strcmp(sub_str, "-v") == 0) {
             opts.verbose = true;
@@ -208,7 +202,7 @@ bool queryCommand_execute(void *_ptr, const char *command_line_str, FILE *sout, 
             //check if its a number (bundle id)
             errno = 0;
             long bndId = strtol(sub_str, NULL, 10);
-            if (bndId > 0 && errno == 0 /*not EINVAL*/) {
+            if (bndId >= CELIX_FRAMEWORK_BUNDLE_ID && isdigit(sub_str[0]) && errno == 0 /*not EINVAL*/) {
                 opts.bndId = bndId;
             } else {
                 //not option and not a bundle id -> query
@@ -228,7 +222,7 @@ bool queryCommand_execute(void *_ptr, const char *command_line_str, FILE *sout, 
 
             }
         }
-        sub_str = strtok_r(NULL, OSGI_SHELL_COMMAND_SEPARATOR, &save_ptr);
+        sub_str = strtok_r(NULL, CELIX_SHELL_COMMAND_SEPARATOR, &save_ptr);
     }
 
     free(commandLine);
@@ -237,13 +231,13 @@ bool queryCommand_execute(void *_ptr, const char *command_line_str, FILE *sout, 
         queryCommand_listServices(ctx, &opts, sout, serr);
     }
 
-    for (int i = 0; i < arrayList_size(opts.nameQueries); ++i) {
+    for (int i = 0; i < celix_arrayList_size(opts.nameQueries); ++i) {
         char *name = celix_arrayList_get(opts.nameQueries, i);
         free(name);
     }
     celix_arrayList_destroy(opts.nameQueries);
 
-    for (int i = 0; i < arrayList_size(opts.filterQueries); ++i) {
+    for (int i = 0; i < celix_arrayList_size(opts.filterQueries); ++i) {
         celix_filter_t *filter = celix_arrayList_get(opts.filterQueries, i);
         celix_filter_destroy(filter);
     }

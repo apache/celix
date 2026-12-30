@@ -53,8 +53,8 @@ celix_std_commands_t* celix_stdCommands_create(celix_bundle_context_t* ctx) {
                     .name = "celix::lb",
                     .description = "list bundles. Default all bundles are listed." \
                             "\nIf a group string is provided only bundles where the bundle group matching group string will be listed." \
-                            "\nUse -l to print the bundle locations.\nUse -s to print the bundle symbolic names\nUse -u to print the bundle update location.",
-                    .usage = "lb [-l | -s | -u] [group]"
+                            "\nUse -l to print the bundle locations.\nUse -s to print the bundle symbolic names.\n",
+                    .usage = "lb [-l | -s] [group]"
             };
     commands->std_commands[1] =
             (struct celix_shell_command_register_entry) {
@@ -82,7 +82,7 @@ celix_std_commands_t* celix_stdCommands_create(celix_bundle_context_t* ctx) {
                     .exec = uninstallCommand_execute,
                     .name = "celix::uninstall",
                     .description = "uninstall bundle(s).",
-                    .usage = "uninstall <file> [<file> ...]"
+                    .usage = "uninstall <id> [<id> ...]"
             };
     commands->std_commands[5] =
             (struct celix_shell_command_register_entry) {
@@ -98,13 +98,14 @@ celix_std_commands_t* celix_stdCommands_create(celix_bundle_context_t* ctx) {
                     .description = "display available commands or detail info if a command argument is provided",
                     .usage = "help [<command>]"
             };
-    commands->std_commands[7] =
-            (struct celix_shell_command_register_entry) {
-                    .exec = dmListCommand_execute,
-                    .name = "celix::dm",
-                    .description = "Gives an overview of the component managed by a dependency manager.",
-                    .usage = "dm [wtf] [f|full] [<Bundle ID> [<Bundle ID> [...]]]"
-            };
+    commands->std_commands[7] = (struct celix_shell_command_register_entry){
+        .exec = dmListCommand_execute,
+        .name = "celix::dm",
+        .description = "Gives an overview of the components managed by a dependency manager."
+                       "\nIf the wtf option is provided, only inactive components are shown."
+                       "\nIf the f or full option is provided, detailed component information is shown."
+                       "\nIf the u option is provided, a PlantUML component diagram is shown.",
+        .usage = "dm [wtf] [f|full] [u] [<Bundle ID> [<Bundle ID> [...]]]"};
     commands->std_commands[8] =
             (struct celix_shell_command_register_entry) {
                     .exec = queryCommand_execute,
@@ -133,6 +134,13 @@ celix_std_commands_t* celix_stdCommands_create(celix_bundle_context_t* ctx) {
                     .usage = "quit"
             };
     commands->std_commands[11] =
+        (struct celix_shell_command_register_entry) {
+            .exec = unloadCommand_execute,
+            .name = "celix::unload",
+            .description = "unload bundle(s).",
+            .usage = "unload <id> [<id> ...]"
+        };
+    commands->std_commands[12] =
             (struct celix_shell_command_register_entry) {
                     .exec = NULL
             };

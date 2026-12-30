@@ -1,14 +1,16 @@
-name: coverity-scan
+name: Celix Coverity Scan
+
 on:
   schedule:
     - cron: '0 0 * * 0' # Weekly at 00:00 UTC
+  workflow_dispatch:
 
 jobs:
   latest:
-    runs-on: ubuntu-20.04
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout source code
-        uses: actions/checkout@v2
+        uses: actions/checkout@ac593985615ec2ede58e132d2e21d2b1cbd6127c #v3.3.0
       - name: Install dependencies
         run: |
           sudo apt-get update
@@ -16,16 +18,17 @@ jobs:
             build-essential \
             curl \
             uuid-dev \
+            libzip-dev \
             libjansson-dev \
             libcurl4-openssl-dev \
             default-jdk \
             cmake \
             libffi-dev \
             libxml2-dev \
-            libczmq-dev \
-            libcpputest-dev \
             rapidjson-dev \
-            libzip-dev
+            libavahi-compat-libdnssd-dev \
+            libcivetweb-dev \
+            civetweb
       - name: Download Coverity Build Tool
         run: |
           mkdir -p build/cov-analysis-linux64
@@ -37,8 +40,11 @@ jobs:
       - name: Build
         env:
           BUILD_OPTIONS: |
+            -DBUILD_EXPERIMENTAL=ON
             -DENABLE_TESTING=ON
-            -DCMAKE_BUILD_TYPE=Debug
+            -DRSA_JSON_RPC=ON
+            -DRSA_REMOTE_SERVICE_ADMIN_SHM_V2=ON
+            -DSHELL_BONJOUR=ON
         run: |
           cd build
           cmake ${BUILD_OPTIONS} ..

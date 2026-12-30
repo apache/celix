@@ -23,12 +23,15 @@
 #include <memory.h>
 #include <celix_utils.h>
 
-#include "bundle_context.h"
+#include "celix_bundle_context.h"
+#include "celix_array_list.h"
+#include "celix_bundle.h"
+#include "celix_bundle_private.h"
+#include "celix_compiler.h"
+#include "celix_dependency_manager.h"
+#include "celix_framework.h"
 #include "dm_component_impl.h"
 #include "dm_dependency_manager_impl.h"
-#include "celix_dependency_manager.h"
-#include "celix_bundle.h"
-#include "celix_framework.h"
 
 celix_dependency_manager_t* celix_private_dependencyManager_create(celix_bundle_context_t *context) {
 	celix_dependency_manager_t *manager = calloc(1, sizeof(*manager));
@@ -148,6 +151,22 @@ celix_status_t celix_dependencyManager_removeAllComponentsAsync(celix_dependency
     if (doneCallback != NULL) {
         callbackData->destroysInProgress = celix_arrayList_size(manager->components);
     }
+    if (celix_arrayList_size(manager->components) == 0 && doneCallback != NULL) {
+        //corner case: if no components are available, call done callback on event thread.
+        celix_framework_t* fw = celix_bundleContext_getFramework(manager->ctx);
+        long bndId = celix_bundleContext_getBundleId(manager->ctx);
+        celix_framework_fireGenericEvent(
+                fw,
+                -1,
+                bndId,
+                "celix_dependencyManager_removeAllComponentsAsync callback",
+                doneData,
+                doneCallback,
+                NULL,
+                NULL
+        );
+        free(callbackData);
+    }
     for (int i = 0; i < celix_arrayList_size(manager->components); ++i) {
         celix_dm_component_t *cmp = celix_arrayList_get(manager->components, i);
         if (doneCallback != NULL) {
@@ -162,74 +181,90 @@ celix_status_t celix_dependencyManager_removeAllComponentsAsync(celix_dependency
 	return status;
 }
 
+
 static void celix_dm_getInfoCallback(void *handle, const celix_bundle_t *bnd) {
-	celix_dependency_manager_info_t **out = handle;
+    celix_dependency_manager_info_t **out = handle;
 
-	celix_bundle_context_t *context = NULL;
-	bundle_getContext((celix_bundle_t*)bnd, &context);
-	celix_dependency_manager_t *mng = celix_bundleContext_getDependencyManager(context);
+    celix_bundle_context_t *context = celix_bundle_getContext(bnd);
+    celix_dependency_manager_t *mng = celix_bundleContext_getDependencyManager(context);
 
-	celix_dependency_manager_info_t *info = calloc(1, sizeof(*info));
-    info->bndId = celix_bundle_getId(bnd);
-    info->bndSymbolicName = celix_utils_strdup(celix_bundle_getSymbolicName(bnd));
-	celixThreadMutex_lock(&mng->mutex);
-	if (info != NULL) {
-		info->components = celix_arrayList_create();
-		int size = celix_arrayList_size(mng->components);
-		for (int i = 0; i < size; i += 1) {
-			celix_dm_component_t *cmp = celix_arrayList_get(mng->components, i);
-			celix_dm_component_info_t *cmpInfo = NULL;
-			component_getComponentInfo(cmp, &cmpInfo);
-			celix_arrayList_add(info->components, cmpInfo);
-		}
-	}
-	celixThreadMutex_unlock(&mng->mutex);
-
-	*out = info;
+    celix_dependency_manager_info_t *info = calloc(1, sizeof(*info));
+    if (info != NULL) {
+        info->bndId = celix_bundle_getId(bnd);
+        info->bndSymbolicName = celix_utils_strdup(celix_bundle_getSymbolicName(bnd));
+        celixThreadMutex_lock(&mng->mutex);
+        celix_array_list_create_options_t opts = CELIX_EMPTY_ARRAY_LIST_CREATE_OPTIONS;
+        opts.simpleRemovedCallback = (void*)component_destroyComponentInfo;
+        info->components = celix_arrayList_createWithOptions(&opts);
+        int size = celix_arrayList_size(mng->components);
+        for (int i = 0; i < size; i += 1) {
+            celix_dm_component_t *cmp = celix_arrayList_get(mng->components, i);
+            celix_dm_component_info_t *cmpInfo = NULL;
+            component_getComponentInfo(cmp, &cmpInfo);
+            celix_arrayList_add(info->components, cmpInfo);
+        }
+        celixThreadMutex_unlock(&mng->mutex);
+    }
+    *out = info;
 }
 
 celix_dependency_manager_info_t* celix_dependencyManager_createInfo(celix_dependency_manager_t *manager, long bndId) {
-	celix_dependency_manager_info_t *info = NULL;
-	celix_bundleContext_useBundle(manager->ctx, bndId, &info, celix_dm_getInfoCallback);
-	return info;
+    celix_dependency_manager_info_t* info = NULL;
+    celix_framework_useBundle(
+        celix_bundleContext_getFramework(manager->ctx), true /*onlyActive*/, bndId, &info, celix_dm_getInfoCallback);
+    return info;
 }
 
+static void celix_dm_getInfosCallback(void* handle, const celix_bundle_t* bnd) {
+    celix_array_list_t* infos = handle;
 
-static void celix_dm_getInfosCallback(void *handle, const celix_bundle_t *bnd) {
-	celix_array_list_t *infos = handle;
+    celix_bundle_context_t* context = celix_bundle_getContext(bnd);
+    celix_dependency_manager_t* mng = celix_bundleContext_getDependencyManager(context);
 
-	celix_bundle_context_t *context = NULL;
-	bundle_getContext((celix_bundle_t*)bnd, &context);
-	celix_dependency_manager_t *mng = celix_bundleContext_getDependencyManager(context);
-
-	celix_dependency_manager_info_t *info = calloc(1, sizeof(*info));
-	celixThreadMutex_lock(&mng->mutex);
+    celix_dependency_manager_info_t* info = calloc(1, sizeof(*info));
     info->bndId = celix_bundle_getId(bnd);
     info->bndSymbolicName = celix_utils_strdup(celix_bundle_getSymbolicName(bnd));
-    info->components = celix_arrayList_create();
+    celix_array_list_create_options_t opts = CELIX_EMPTY_ARRAY_LIST_CREATE_OPTIONS;
+    opts.simpleRemovedCallback = (void*)component_destroyComponentInfo;
+    info->components = celix_arrayList_createWithOptions(&opts);
+
+    celixThreadMutex_lock(&mng->mutex);
     int size = celix_arrayList_size(mng->components);
     for (int i = 0; i < size; i += 1) {
-        celix_dm_component_t *cmp = celix_arrayList_get(mng->components, i);
-        celix_dm_component_info_t *cmpInfo = NULL;
+        celix_dm_component_t* cmp = celix_arrayList_get(mng->components, i);
+        celix_dm_component_info_t* cmpInfo = NULL;
         celix_dmComponent_getComponentInfo(cmp, &cmpInfo);
         celix_arrayList_add(info->components, cmpInfo);
     }
-
     celix_arrayList_add(infos, info);
-	celixThreadMutex_unlock(&mng->mutex);
+    celixThreadMutex_unlock(&mng->mutex);
 }
 
-celix_array_list_t * celix_dependencyManager_createInfos(celix_dependency_manager_t *manager) {
-	celix_array_list_t *infos = celix_arrayList_create();
-	celix_framework_t* fw = celix_bundleContext_getFramework(manager->ctx);
-	celix_framework_useBundles(fw, true, infos, celix_dm_getInfosCallback);
-	return infos;
+static void celix_dependencyManager_destroyInfoCallback(void *data, celix_array_list_entry_t entry) {
+    celix_dependency_manager_t* manager = data;
+    celix_dependency_manager_info_t* info = entry.voidPtrVal;
+    celix_dependencyManager_destroyInfo(manager, info);
+}
+
+celix_array_list_t * celix_dependencyManager_createInfos(celix_dependency_manager_t* manager) {
+    celix_array_list_create_options_t opts = CELIX_EMPTY_ARRAY_LIST_CREATE_OPTIONS;
+    opts.removedCallbackData = manager;
+    opts.removedCallback = celix_dependencyManager_destroyInfoCallback;
+    celix_array_list_t* infos = celix_arrayList_createWithOptions(&opts);
+
+    celix_framework_t* fw = celix_bundleContext_getFramework(manager->ctx);
+    celix_framework_useActiveBundles(fw, true, infos, celix_dm_getInfosCallback);
+    return infos;
 }
 
 static void celix_dm_allComponentsActiveCallback(void *handle, const celix_bundle_t *bnd) {
 	bool *allActivePtr = handle;
-	celix_bundle_context_t *context = NULL;
-	bundle_getContext((celix_bundle_t*)bnd, &context);
+
+    if (celix_bundle_getState(bnd) != CELIX_BUNDLE_STATE_ACTIVE) {
+        return;
+    }
+
+	celix_bundle_context_t *context = celix_bundle_getContext(bnd);
 	celix_dependency_manager_t *mng = celix_bundleContext_getDependencyManager(context);
     bool allActive = celix_dependencyManager_areComponentsActive(mng);
     if (!allActive) {
@@ -276,21 +311,16 @@ bool celix_dependencyManager_areComponentsActive(celix_dependency_manager_t *mng
     return allActive;
 }
 
-void celix_dependencyManager_destroyInfo(celix_dependency_manager_t *manager __attribute__((unused)), celix_dependency_manager_info_t *info) {
-	for (int i = 0; i < celix_arrayList_size(info->components); i += 1) {
-		celix_dm_component_info_t *cmpinfo = (dm_component_info_pt)arrayList_get(info->components, i);
-		component_destroyComponentInfo(cmpinfo);
-	}
-	arrayList_destroy(info->components);
-	free(info->bndSymbolicName);
-	free(info);
+void celix_dependencyManager_destroyInfo(celix_dependency_manager_t *manager CELIX_UNUSED, celix_dependency_manager_info_t *info) {
+    if (info != NULL) {
+        celix_arrayList_destroy(info->components);
+        free(info->bndSymbolicName);
+        free(info);
+    }
 }
 
 
-void celix_dependencyManager_destroyInfos(celix_dependency_manager_t *manager, celix_array_list_t * infos /*entries celix_dm_dependency_manager_info_t*/) {
-	for (int i = 0; i < celix_arrayList_size(infos); ++i) {
-		celix_dependencyManager_destroyInfo(manager, celix_arrayList_get(infos, i));
-	}
+void celix_dependencyManager_destroyInfos(celix_dependency_manager_t *manager CELIX_UNUSED, celix_array_list_t * infos /*entries celix_dm_dependency_manager_info_t*/) {
 	celix_arrayList_destroy(infos);
 }
 
@@ -336,13 +366,13 @@ celix_status_t dependencyManager_getInfo(celix_dependency_manager_t *manager, dm
 	celixThreadMutex_lock(&manager->mutex);
 
 	if (info != NULL) {
-		arrayList_create(&info->components);
-		size = arrayList_size(manager->components);
+		info->components = celix_arrayList_create();
+		size = celix_arrayList_size(manager->components);
 		for (i = 0; i < size; i += 1) {
-			celix_dm_component_t *cmp = arrayList_get(manager->components, i);
+			celix_dm_component_t *cmp = celix_arrayList_get(manager->components, i);
 			cmpInfo = NULL;
 			component_getComponentInfo(cmp, &cmpInfo);
-			arrayList_add(info->components, cmpInfo);
+                        celix_arrayList_add(info->components, cmpInfo);
 		}
 	} else {
 		status = CELIX_ENOMEM;
@@ -357,7 +387,30 @@ celix_status_t dependencyManager_getInfo(celix_dependency_manager_t *manager, dm
 	return status;
 }
 
-
 void dependencyManager_destroyInfo(celix_dependency_manager_t *manager, celix_dependency_manager_info_t *info) {
     celix_dependencyManager_destroyInfo(manager, info);
+}
+
+static void celix_dependencyManager_printInfoForEntry(bool fullInfo, bool useAnsiColors, FILE* stream, celix_dependency_manager_info_t* mngInfo) {
+	for (int i = 0; i < celix_arrayList_size(mngInfo->components); ++i) {
+		celix_dm_component_info_t *cmpInfo = celix_arrayList_get(mngInfo->components, i);
+        celix_dmComponent_printComponentInfo(cmpInfo, fullInfo, useAnsiColors, stream);
+	}
+}
+
+void celix_dependencyManager_printInfo(celix_dependency_manager_t* manager, bool fullInfo, bool useAnsiColors, FILE* stream) {
+	celix_array_list_t *infos = celix_dependencyManager_createInfos(manager);
+	for (int i = 0; i< celix_arrayList_size(infos); ++i) {
+		celix_dependency_manager_info_t* mngInfo = celix_arrayList_get(infos, i);
+		celix_dependencyManager_printInfoForEntry(fullInfo, useAnsiColors, stream, mngInfo);
+	}
+	celix_dependencyManager_destroyInfos(manager, infos);
+}
+
+void celix_dependencyManager_printInfoForBundle(celix_dependency_manager_t* manager, bool fullInfo, bool useAnsiColors, long bundleId, FILE* stream) {
+	celix_dependency_manager_info_t* mngInfo = celix_dependencyManager_createInfo(manager, bundleId);
+    if (mngInfo != NULL) {
+        celix_dependencyManager_printInfoForEntry(fullInfo, useAnsiColors, stream, mngInfo);
+        celix_dependencyManager_destroyInfo(manager, mngInfo);
+    }
 }

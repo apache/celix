@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 /**
- * Collection of celix constants. Note that the CELIX_ macros are preferred over the OSGI_ variants.
+ * Collection of celix constants.
  */
 
 /**
@@ -37,7 +37,6 @@ extern "C" {
 * This property is set by the Celix framework when a service is registered.
 */
 #define CELIX_FRAMEWORK_SERVICE_NAME "objectClass"
-#define OSGI_FRAMEWORK_OBJECTCLASS CELIX_FRAMEWORK_SERVICE_NAME
 
 /**
  * @brief Service property (named "service.id") identifying a service's registration number (of type long).
@@ -47,7 +46,6 @@ extern "C" {
  * Celix framework was started.
  */
 #define CELIX_FRAMEWORK_SERVICE_ID "service.id"
-#define OSGI_FRAMEWORK_SERVICE_ID CELIX_FRAMEWORK_SERVICE_ID
 
 /**
  *  @brief Service property (named service.bundleid) identifying the bundle id of the bundle registering the service.
@@ -78,9 +76,6 @@ extern "C" {
  */
 #define CELIX_FRAMEWORK_SERVICE_SCOPE_BUNDLE "bundle"
 
-#define CELIX_FRAMEWORK_SERVICE_PID "service.pid"
-#define OSGI_FRAMEWORK_SERVICE_PID CELIX_FRAMEWORK_SERVICE_PID
-
 /**
  * @brief The bundle id (value 0) used to identify the Celix framework.
  */
@@ -101,7 +96,15 @@ extern "C" {
  * service, whereas a service with a ranking of LONG_MIN is very unlikely to be returned.
  */
 #define CELIX_FRAMEWORK_SERVICE_RANKING "service.ranking"
-#define OSGI_FRAMEWORK_SERVICE_RANKING CELIX_FRAMEWORK_SERVICE_RANKING
+
+/**
+ * @brief Service property (named "service.description") identifying a service's description. Type is string.
+ *
+ * The service.description property is intended to be used as documentation and is optional.
+ * Frameworks and bundles can use this property to provide a short description of a registered service object.
+ * The purpose is mainly for debugging.
+ */
+#define CELIX_FRAMEWORK_SERVICE_DESCRIPTION "service.description"
 
 /**
  * @brief Service property (named "service.version") specifying the optional version of a service.
@@ -118,60 +121,39 @@ extern "C" {
  */
 #define CELIX_FRAMEWORK_SERVICE_VERSION "service.version"
 
-/**
- * The service language property and values are deprecated
- */
-#define CELIX_FRAMEWORK_SERVICE_LANGUAGE "service.lang"
-#define CELIX_FRAMEWORK_SERVICE_C_LANGUAGE "C"
-#define CELIX_FRAMEWORK_SERVICE_CXX_LANGUAGE "C++"
-#define CELIX_FRAMEWORK_SERVICE_SHARED_LANGUAGE "shared" //e.g. marker services
-
-#define CELIX_FRAMEWORK_BUNDLE_ACTIVATOR "Bundle-Activator"
-#define OSGI_FRAMEWORK_BUNDLE_ACTIVATOR CELIX_FRAMEWORK_BUNDLE_ACTIVATOR
-
 #define CELIX_FRAMEWORK_BUNDLE_ACTIVATOR_CREATE "celix_bundleActivator_create"
 #define CELIX_FRAMEWORK_BUNDLE_ACTIVATOR_START "celix_bundleActivator_start"
 #define CELIX_FRAMEWORK_BUNDLE_ACTIVATOR_STOP "celix_bundleActivator_stop"
 #define CELIX_FRAMEWORK_BUNDLE_ACTIVATOR_DESTROY "celix_bundleActivator_destroy"
-#define OSGI_FRAMEWORK_BUNDLE_ACTIVATOR_CREATE CELIX_FRAMEWORK_BUNDLE_ACTIVATOR_CREATE
-#define OSGI_FRAMEWORK_BUNDLE_ACTIVATOR_START CELIX_FRAMEWORK_BUNDLE_ACTIVATOR_START
-#define OSGI_FRAMEWORK_BUNDLE_ACTIVATOR_STOP CELIX_FRAMEWORK_BUNDLE_ACTIVATOR_STOP
-#define OSGI_FRAMEWORK_BUNDLE_ACTIVATOR_DESTROY CELIX_FRAMEWORK_BUNDLE_ACTIVATOR_DESTROY
-
-#define OSGI_FRAMEWORK_DEPRECATED_BUNDLE_ACTIVATOR_CREATE "bundleActivator_create"
-#define OSGI_FRAMEWORK_DEPRECATED_BUNDLE_ACTIVATOR_START "bundleActivator_start"
-#define OSGI_FRAMEWORK_DEPRECATED_BUNDLE_ACTIVATOR_STOP "bundleActivator_stop"
-#define OSGI_FRAMEWORK_DEPRECATED_BUNDLE_ACTIVATOR_DESTROY "bundleActivator_destroy"
-
-#define CELIX_FRAMEWORK_BUNDLE_SYMBOLICNAME "Bundle-SymbolicName"
-#define CELIX_FRAMEWORK_BUNDLE_VERSION "Bundle-Version"
-#define CELIX_FRAMEWORK_PRIVATE_LIBRARY "Private-Library"
-#define CELIX_FRAMEWORK_EXPORT_LIBRARY "Export-Library"
-#define CELIX_FRAMEWORK_IMPORT_LIBRARY "Import-Library"
-#define OSGI_FRAMEWORK_BUNDLE_SYMBOLICNAME CELIX_FRAMEWORK_BUNDLE_SYMBOLICNAME
-#define OSGI_FRAMEWORK_BUNDLE_VERSION CELIX_FRAMEWORK_BUNDLE_VERSION
-#define OSGI_FRAMEWORK_PRIVATE_LIBRARY CELIX_FRAMEWORK_PRIVATE_LIBRARY
-#define OSGI_FRAMEWORK_EXPORT_LIBRARY CELIX_FRAMEWORK_EXPORT_LIBRARY
-#define OSGI_FRAMEWORK_IMPORT_LIBRARY CELIX_FRAMEWORK_IMPORT_LIBRARY
 
 /**
- * @brief Celix framework environment property (named "org.osgi.framework.storage") specifying the cache
+ * @brief Celix framework environment property (named "CELIX_FRAMEWORK_CACHE_DIR") specifying the cache
  * directory used for the bundle caches.
  *
- * If not specified ".cache" is used.
+ * This property is not used if CELIX_FRAMEWORK_CACHE_USE_TMP_DIR=true.
+ *
+ * Default value is ".cache".
  */
-#define CELIX_FRAMEWORK_FRAMEWORK_STORAGE "org.osgi.framework.storage"
-#define OSGI_FRAMEWORK_FRAMEWORK_STORAGE CELIX_FRAMEWORK_FRAMEWORK_STORAGE
-
-#define CELIX_FRAMEWORK_STORAGE_USE_TMP_DIR "org.osgi.framework.storage.use.tmp.dir"
-#define CELIX_FRAMEWORK_FRAMEWORK_STORAGE_CLEAN_NAME "org.osgi.framework.storage.clean"
-#define CELIX_FRAMEWORK_FRAMEWORK_STORAGE_CLEAN_DEFAULT true
-#define OSGI_FRAMEWORK_STORAGE_USE_TMP_DIR CELIX_FRAMEWORK_STORAGE_USE_TMP_DIR
-#define OSGI_FRAMEWORK_FRAMEWORK_STORAGE_CLEAN_NAME CELIX_FRAMEWORK_FRAMEWORK_STORAGE_CLEAN_NAME
-#define OSGI_FRAMEWORK_FRAMEWORK_STORAGE_CLEAN_DEFAULT CELIX_FRAMEWORK_FRAMEWORK_STORAGE_CLEAN_DEFAULT
+#define CELIX_FRAMEWORK_CACHE_DIR "CELIX_FRAMEWORK_CACHE_DIR"
 
 /**
- * @brief Celix framework environment property (named "org.osgi.framework.uuid") specifying the UUID for the
+ * @brief Celix framework environment property (named "CELIX_FRAMEWORK_CACHE_USE_TMP_DIR") specifying the
+ * whether to use a tmp directory for the bundle cache dir.
+ *
+ * If set to "true", the cache dir is set to a tmp directory and will be removed when destroying the framework.
+ */
+#define CELIX_FRAMEWORK_CACHE_USE_TMP_DIR "CELIX_FRAMEWORK_CACHE_USE_TMP_DIR"
+
+/**
+ * @brief Celix framework environment property (named "CELIX_FRAMEWORK_CLEAN_CACHE_DIR_ON_CREATE") specifying
+ * whether to delete the cache dir on framework creation.
+ *
+ * The default value is false
+ */
+#define CELIX_FRAMEWORK_CLEAN_CACHE_DIR_ON_CREATE "CELIX_FRAMEWORK_CLEAN_CACHE_DIR_ON_CREATE"
+
+/**
+ * @brief Celix framework environment property (named "CELIX_FRAMEWORK_UUID") specifying the UUID for the
  * framework UUID.
  *
  * The framework UUID is used to uniquely identify a single framework. If no framework uuid is provided
@@ -179,11 +161,10 @@ extern "C" {
  *
  * @note The Celix framework expects framework UUIDs to be unique per process.
  */
-#define CELIX_FRAMEWORK_FRAMEWORK_UUID "org.osgi.framework.uuid"
-#define OSGI_FRAMEWORK_FRAMEWORK_UUID CELIX_FRAMEWORK_FRAMEWORK_UUID
+#define CELIX_FRAMEWORK_UUID "CELIX_FRAMEWORK_UUID"
 
 /**
- * @brief Celix framework environment property (named "CELIX_BUNDLES_PATH") which specified a `;` separated
+ * @brief Celix framework environment property (named "CELIX_BUNDLES_PATH") which specified a `:` separated
  * list of bundles path used when installing bundles with relative paths.
  *
  * Default value is "bundles".
@@ -229,14 +210,16 @@ extern "C" {
 #define CELIX_FRAMEWORK_STATIC_EVENT_QUEUE_SIZE "CELIX_FRAMEWORK_STATIC_EVENT_QUEUE_SIZE"
 
 /**
- * @brief Celix framework environment property (named "CELIX_AUTO_START_0") which specified a (ordered) space
+ * @brief Celix framework environment property (named "CELIX_AUTO_START_0") which specified a (ordered) comma
  * separated set of bundles to load and auto start when the Celix framework is started.
  *
- * The Celix framework will first start bundles in for CELIX_AUTO_START_0 and lastly start bundles in CELIX_AUTO_START_6.
- * Bundles which are also started in the order they appear in the AUTO_START set; first bundles mentioned is started
+ * Note: Because the list is comma separated, paths with commas are not supported.
+ *
+ * The Celix framework will first start bundles in for CELIX_AUTO_START_0 and lastly start bundles in
+ * CELIX_AUTO_START_6. Bundles which are also started in the order they appear in the AUTO_START set; first bundles
+ * mentioned is started first. When the Celix framework stops the bundles are stopped in the reverse order. Bundles in
+ * CELIX_AUTO_START_6 are stopped first and of those bundles, the bundle mentioned last in a AUTO_START set is stopped
  * first.
- * When the Celix framework stops the bundles are stopped in the reverse order. Bundles in CELIX_AUTO_START_6 are stopped
- * first and of those bundles, the bundle mentioned last in a AUTO_START set is stopped first.
  */
 #define CELIX_AUTO_START_0 "CELIX_AUTO_START_0"
 
@@ -269,6 +252,57 @@ extern "C" {
  * @see CELIX_AUTO_START_0
  */
 #define CELIX_AUTO_START_6 "CELIX_AUTO_START_6"
+
+/**
+ * @brief Celix framework environment property (named "CELIX_AUTO_INSTALL") which specified a (ordered) comma
+ * separated set of bundles to install when the Celix framework is started.
+ *
+ * The Celix framework will first install and start bundles defined in the properties CELIX_AUTO_START_0 till
+ * CELIX_AUTO_START_6 and then install (and not start!) the bundles listed in CELIX_AUTO_INSTALL.
+ *
+ * When the Celix framework stops the bundles are stopped in the reverse order. Started bundles in CELIX_AUTO_INSTALL
+ * are stopped first and of those bundles, the bundle mentioned last in a CELIX_AUTO_INSTALL set is stopped first.
+ * Then bundles defined in CELIX_AUTO_START_6 are stopped, followed by bundles defined in CELIX_AUTO_START_5, etc.
+ */
+#define CELIX_AUTO_INSTALL "CELIX_AUTO_INSTALL"
+
+/*!
+ * @brief Celix framework environment property (named "CELIX_ALLOWED_PROCESSING_TIME_FOR_SCHEDULED_EVENT_IN_SECONDS")
+ * to configure the allowed processing time for a scheduled event callback or a remove callback before a warning
+ * log message is printed that the processing time is too long.
+ * Should be a double value in seconds.
+ */
+#define CELIX_ALLOWED_PROCESSING_TIME_FOR_SCHEDULED_EVENT_IN_SECONDS                                                   \
+    "CELIX_ALLOWED_PROCESSING_TIME_FOR_SCHEDULED_EVENT_IN_SECONDS"
+
+/**
+ * @brief The default , in seconds, allowed processing time for a processing a scheduled event or a remove callback
+ * before a warning log message is printed.
+ */
+#define CELIX_DEFAULT_ALLOWED_PROCESSING_TIME_FOR_SCHEDULED_EVENT_IN_SECONDS 2.0
+
+/*!
+ * @brief Celix framework environment property (named "CELIX_ALLOWED_PROCESSING_TIME_FOR_GENERIC_EVENT_IN_SECONDS")
+ * to configure the allowed processing time for a generic event callback or a remove callback before a warning
+ * log message is printed that the processing time is too long.
+ * Should be a double value in seconds.
+ */
+#define CELIX_ALLOWED_PROCESSING_TIME_FOR_GENERIC_EVENT_IN_SECONDS                                                   \
+    "CELIX_ALLOWED_PROCESSING_TIME_FOR_GENERIC_EVENT_IN_SECONDS"
+
+/**
+ * @brief The default , in seconds, allowed processing time for a processing a generic event or a remove callback
+ * before a warning log message is printed.
+ */
+#define CELIX_DEFAULT_ALLOWED_PROCESSING_TIME_FOR_GENERIC_EVENT_IN_SECONDS 5.0
+
+/**
+ * @brief Celix framework environment property (named "CELIX_FRAMEWORK_CONDITION_SERVICES_ENABLED") to configure 
+ * whether framework condition services are enabled or not.
+ * Default is true.
+ * Should be a boolean value.
+ */
+#define CELIX_FRAMEWORK_CONDITION_SERVICES_ENABLED "CELIX_FRAMEWORK_CONDITION_SERVICES_ENABLED"
 
 
 #ifdef __cplusplus

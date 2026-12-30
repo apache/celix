@@ -20,11 +20,12 @@
 #ifndef CELIX_CELIX_TYPES_H
 #define CELIX_CELIX_TYPES_H
 
+#include "celix_bundle_context_type.h"
+
 /**
  * Celix types contains the declaration of many of the celix types.
  * These types are declared in a separate header for forward declaration
  */
-
 
 #ifdef ADD_CELIX_DEPRECATED_WARNING
 #define CELIX_DEPRECATED_ATTR __attribute__ ((deprecated))
@@ -34,10 +35,13 @@
 #define CELIX_DEPRECATED_ATTR_MSG(msg)
 #endif
 
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 typedef struct celix_framework celix_framework_t;
 typedef struct celix_bundle celix_bundle_t;
-typedef struct celix_bundle_context celix_bundle_context_t;
+typedef struct celix_bundle_archive celix_bundle_archive_t;
 typedef struct celix_dependency_manager celix_dependency_manager_t;
 typedef struct celix_dm_component_struct celix_dm_component_t;
 typedef struct celix_dm_service_dependency celix_dm_service_dependency_t;
@@ -60,11 +64,13 @@ typedef const struct celix_bundle * const_bundle_pt CELIX_DEPRECATED_ATTR;
 typedef struct celix_bundle bundle_t CELIX_DEPRECATED_ATTR;
 
 // will be deprecated in the future
-typedef struct bundleArchive *bundle_archive_pt;
-typedef struct bundleArchive bundle_archive_t;
-typedef struct bundleRevision *bundle_revision_pt;
-typedef struct bundleRevision bundle_revision_t;
 typedef struct service_factory *service_factory_pt;
 typedef struct serviceReference * service_reference_pt;
+typedef struct serviceRegistration service_registration_t;
+typedef struct serviceRegistration * service_registration_pt;
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif //CELIX_CELIX_TYPES_H

@@ -17,7 +17,6 @@
 
 find_package(RapidJSON REQUIRED)
 
-#TODO alias and install lib
 add_library(RsaConfiguredDiscovery_api INTERFACE)
 target_include_directories(RsaConfiguredDiscovery_api INTERFACE
         include
@@ -26,7 +25,7 @@ add_library(Celix::RsaConfiguredDiscovery_api ALIAS RsaConfiguredDiscovery_api)
 
 add_celix_bundle(RsaConfiguredDiscovery
     VERSION 0.9.0
-    SYMBOLIC_NAME "apache::celix::RsaConfiguredDiscovery"
+    SYMBOLIC_NAME "Apache_Celix_RsaConfiguredDiscovery"
     NAME "Apache Celix Async Configured Discovery"
     FILENAME celix_RsaConfiguredDiscovery
     GROUP "Celix/RSA"
@@ -39,7 +38,9 @@ target_link_libraries(RsaConfiguredDiscovery PRIVATE
         Celix::framework
         Celix::rsa_spi
         Celix::log_helper
+        rapidjson
 )
+
 target_include_directories(RsaConfiguredDiscovery PRIVATE src)
 install_celix_bundle(RsaConfiguredDiscovery EXPORT celix COMPONENT rsa)
 add_library(Celix::RsaConfiguredDiscovery ALIAS RsaConfiguredDiscovery)

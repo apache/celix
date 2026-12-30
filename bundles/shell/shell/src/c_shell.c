@@ -26,7 +26,6 @@
 #include "celix_utils.h"
 #include "celix_errno.h"
 #include "shell_private.h"
-#include "utils.h"
 
 shell_t* shell_create(celix_bundle_context_t *ctx) {
     shell_t *shell = calloc(1, sizeof(*shell));
@@ -35,8 +34,11 @@ shell_t* shell_create(celix_bundle_context_t *ctx) {
     shell->logHelper = celix_logHelper_create(ctx, "celix_shell");
     
     celixThreadRwlock_create(&shell->lock, NULL);
-    shell->commandServices = hashMap_create(utils_stringHash, NULL, utils_stringEquals, NULL);
-    shell->legacyCommandServices = hashMap_create(utils_stringHash, NULL, utils_stringEquals, NULL);
+    shell->commandServices = hashMap_create(
+        (unsigned int (*)(const void*))celix_utils_stringHash,
+        NULL,
+        (int (*)(const void*, const void*))celix_utils_stringEquals,
+        NULL);
 
     return shell;
 }
@@ -45,7 +47,6 @@ void shell_destroy(shell_t *shell) {
     if (shell != NULL) {
         celixThreadRwlock_writeLock(&shell->lock);
         hashMap_destroy(shell->commandServices, false, false);
-        hashMap_destroy(shell->legacyCommandServices, false, false);
         celixThreadRwlock_unlock(&shell->lock);
         celixThreadRwlock_destroy(&shell->lock);
         celix_logHelper_destroy(shell->logHelper);
@@ -62,7 +63,7 @@ celix_status_t shell_addCommand(shell_t *shell, celix_shell_command_t *svc, cons
         celix_logHelper_log(shell->logHelper, CELIX_LOG_LEVEL_WARNING, "Command service must contain a '%s' property!", CELIX_SHELL_COMMAND_NAME);
         status = CELIX_BUNDLE_EXCEPTION;
     } else {
-        long svcId = celix_properties_getAsLong(props, OSGI_FRAMEWORK_SERVICE_ID, -1L);
+        long svcId = celix_properties_getAsLong(props, CELIX_FRAMEWORK_SERVICE_ID, -1L);
         celixThreadRwlock_writeLock(&shell->lock);
         if (hashMap_containsKey(shell->commandServices, name)) {
             celix_logHelper_log(shell->logHelper, CELIX_LOG_LEVEL_WARNING, "Command with name %s already registered!", name);
@@ -92,7 +93,7 @@ celix_status_t shell_removeCommand(shell_t *shell, celix_shell_command_t *svc, c
         celix_logHelper_log(shell->logHelper, CELIX_LOG_LEVEL_WARNING, "Command service must contain a '%s' property!", CELIX_SHELL_COMMAND_NAME);
         status = CELIX_BUNDLE_EXCEPTION;
     } else {
-        long svcId = celix_properties_getAsLong(props, OSGI_FRAMEWORK_SERVICE_ID, -1L);
+        long svcId = celix_properties_getAsLong(props, CELIX_FRAMEWORK_SERVICE_ID, -1L);
         celixThreadRwlock_writeLock(&shell->lock);
         if (hashMap_containsKey(shell->commandServices, name)) {
             celix_shell_command_entry_t *entry = hashMap_get(shell->commandServices, name);
@@ -113,74 +114,12 @@ celix_status_t shell_removeCommand(shell_t *shell, celix_shell_command_t *svc, c
     return status;
 }
 
-#ifdef CELIX_INSTALL_DEPRECATED_API
-celix_status_t shell_addLegacyCommand(shell_t *shell, command_service_t *svc, const celix_properties_t *props) {
-    celix_status_t status = CELIX_SUCCESS;
-    const char *name = celix_properties_get(props, OSGI_SHELL_COMMAND_NAME, NULL);
-
-    if (name == NULL) {
-        celix_logHelper_log(shell->logHelper, CELIX_LOG_LEVEL_WARNING, "Command service must contain a '%s' property!", CELIX_SHELL_COMMAND_NAME);
-        status = CELIX_BUNDLE_EXCEPTION;
-    } else {
-        long svcId = celix_properties_getAsLong(props, OSGI_FRAMEWORK_SERVICE_ID, -1L);
-        celixThreadRwlock_writeLock(&shell->lock);
-        if (hashMap_containsKey(shell->legacyCommandServices, name)) {
-            celix_logHelper_log(shell->logHelper, CELIX_LOG_LEVEL_WARNING, "Command with name %s already registered!", name);
-        } else {
-            celix_legacy_command_entry_t *entry = calloc(1, sizeof(*entry));
-            entry->svcId = svcId;
-            entry->svc = svc;
-            entry->props = props;
-            hashMap_put(shell->legacyCommandServices, (void*)name, entry);
-        }
-        celixThreadRwlock_unlock(&shell->lock);
-    }
-
-    return status;
-}
-#endif
-
-#ifdef CELIX_INSTALL_DEPRECATED_API
-celix_status_t shell_removeLegacyCommand(shell_t *shell, command_service_t *svc, const celix_properties_t *props) {
-    celix_status_t status = CELIX_SUCCESS;
-    const char *name = celix_properties_get(props, OSGI_SHELL_COMMAND_NAME, NULL);
-
-    if (name == NULL) {
-        celix_logHelper_log(shell->logHelper, CELIX_LOG_LEVEL_WARNING, "Command service must contain a '%s' property!", OSGI_SHELL_COMMAND_NAME);
-        status = CELIX_BUNDLE_EXCEPTION;
-    } else {
-        long svcId = celix_properties_getAsLong(props, OSGI_FRAMEWORK_SERVICE_ID, -1L);
-        celixThreadRwlock_writeLock(&shell->lock);
-        if (hashMap_containsKey(shell->legacyCommandServices, name)) {
-            celix_legacy_command_entry_t *entry = hashMap_get(shell->legacyCommandServices, name);
-            if (entry->svcId == svcId) {
-                hashMap_remove(shell->legacyCommandServices, name);
-                free(entry);
-            } else {
-                celix_logHelper_log(shell->logHelper, CELIX_LOG_LEVEL_WARNING, "svc id for command with name %s does not match (%li == %li)!", name, svcId, entry->svcId);
-            }
-        } else {
-            celix_logHelper_log(shell->logHelper, CELIX_LOG_LEVEL_WARNING, "Cannot find shell command with name %s!", name);
-        }
-        celixThreadRwlock_unlock(&shell->lock);
-    }
-
-    return status;
-}
-#endif
-
 celix_status_t shell_getCommands(shell_t *shell, celix_array_list_t **outCommands) {
 	celix_status_t status = CELIX_SUCCESS;
 	celix_array_list_t *result = celix_arrayList_create();
 
     celixThreadRwlock_readLock(&shell->lock);
     hash_map_iterator_t iter = hashMapIterator_construct(shell->commandServices);
-    while (hashMapIterator_hasNext(&iter)) {
-        const char *name = hashMapIterator_nextKey(&iter);
-        celix_arrayList_add(result, strndup(name, 1024*1024*10));
-    }
-
-    iter = hashMapIterator_construct(shell->legacyCommandServices);
     while (hashMapIterator_hasNext(&iter)) {
         const char *name = hashMapIterator_nextKey(&iter);
         celix_arrayList_add(result, strndup(name, 1024*1024*10));
@@ -198,12 +137,8 @@ celix_status_t shell_getCommandUsage(shell_t *shell, const char *commandName, ch
 
     celixThreadRwlock_readLock(&shell->lock);
     celix_shell_command_entry_t *entry = hashMap_get(shell->commandServices, commandName);
-    celix_legacy_command_entry_t *legacyEntry = hashMap_get(shell->legacyCommandServices, commandName);
     if (entry != NULL) {
         const char *usage = celix_properties_get(entry->props, CELIX_SHELL_COMMAND_USAGE, "N/A");
-        *outUsage = celix_utils_strdup(usage);
-    } else if (legacyEntry != NULL ){
-        const char *usage = celix_properties_get(legacyEntry->props, OSGI_SHELL_COMMAND_USAGE, "N/A");
         *outUsage = celix_utils_strdup(usage);
     } else {
         *outUsage = NULL;
@@ -218,12 +153,8 @@ celix_status_t shell_getCommandDescription(shell_t *shell, const char *commandNa
 
     celixThreadRwlock_readLock(&shell->lock);
     celix_shell_command_entry_t *entry = hashMap_get(shell->commandServices, commandName);
-    celix_legacy_command_entry_t *legacyEntry = hashMap_get(shell->legacyCommandServices, commandName);
     if (entry != NULL) {
         const char *desc = celix_properties_get(entry->props, CELIX_SHELL_COMMAND_DESCRIPTION, "N/A");
-        *outDescription = celix_utils_strdup(desc);
-    } else if (legacyEntry != NULL) {
-        const char *desc = celix_properties_get(legacyEntry->props, OSGI_SHELL_COMMAND_DESCRIPTION, "N/A");
         *outDescription = celix_utils_strdup(desc);
     } else {
         *outDescription = NULL;
@@ -271,13 +202,9 @@ celix_status_t shell_executeCommand(shell_t *shell, const char *commandLine, FIL
 
     celixThreadRwlock_readLock(&shell->lock);
     celix_shell_command_entry_t *entry = shell_findEntry(shell, commandName, err);
-    celix_legacy_command_entry_t *legacyEntry = hashMap_get(shell->legacyCommandServices, commandName);
     if (entry != NULL) {
         bool succeeded = entry->svc->executeCommand(entry->svc->handle, commandLine, out, err);
         status = succeeded ? CELIX_SUCCESS : CELIX_BUNDLE_EXCEPTION;
-    } else if (legacyEntry != NULL) {
-        char *cl = (void*)commandLine; //NOTE this is needed for the legacy command services (also the reason why it is legacy/deprecated)
-        status = legacyEntry->svc->executeCommand(legacyEntry->svc->handle, cl, out, err);
     } else {
         fprintf(err, "No command '%s'. Provided command line: %s\n", commandName, commandLine);
         status = CELIX_BUNDLE_EXCEPTION;

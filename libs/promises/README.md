@@ -4,7 +4,7 @@ title: Promises
 
 # Celix Promises
 
-Celix Promises are based on the OSGI Promises (OSGi Compendium Release 7 Specification, Chapter 705).
+Celix Promises are based on the OSGi Promises Specification (OSGi Compendium Release 7 Specification, Chapter 705).
 It follows the specification as close as possible, but some adjustments are mode for C++17.
 
 NOTE: this implementation is still experiment and the api and behaviour will probably still change.  
@@ -13,7 +13,7 @@ NOTE: this implementation is still experiment and the api and behaviour will pro
 
 [OSGi Compendium Release 7 Promises Specification (HTML)](https://osgi.org/specification/osgi.cmpn/7.0.0/util.promise.html)
 
-[OSGi Compendium Release 7 Specification (PDF)](https://osgi.org/specification/osgi.cmpn/7.0.0/util.promise.html)
+[OSGi Compendium Release 7 Specification (PDF)](https://docs.osgi.org/download/r7/osgi.cmpn-7.0.0.pdf)
 
 ## Usage
 
@@ -85,7 +85,7 @@ target_link_libraries(PromiseExamples PRIVATE Celix::Promises)
 
 ## Open Issues & TODOs
 
-- Documentation not complete
-- PromiseFactory is not complete yet
-- The static helper class Promises is not implemented yet (e.g. all/any)
-- Promise::flatMap not implemented yet
+- Documentation not complete.
+- PromiseFactory is not complete.
+- The static helper class Promises is not implemented (e.g. all/any).
+- Promise::flatMap not implemented.

@@ -16,13 +16,6 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-/**
- * endpoint_discovery_server.c
- *
- * \date        Aug 12, 2014
- * \author      <a href="mailto:dev@celix.apache.org">Apache Celix Project Team</a>
- * \copyright   Apache License, Version 2.0
- */
 
 #include <stdlib.h>
 #include <string.h>
@@ -33,7 +26,7 @@
 #endif
 #include "civetweb.h"
 #include "celix_errno.h"
-#include "utils.h"
+#include "celix_utils.h"
 #include "celix_log_helper.h"
 #include "discovery.h"
 #include "endpoint_descriptor_writer.h"
@@ -93,7 +86,11 @@ celix_status_t endpointDiscoveryServer_create(discovery_t *discovery,
     }
 
     (*server)->loghelper = &discovery->loghelper;
-    (*server)->entries = hashMap_create(&utils_stringHash, NULL, &utils_stringEquals, NULL);
+    (*server)->entries = hashMap_create(
+        (unsigned int (*)(const void*))celix_utils_stringHash,
+        NULL,
+        (int (*)(const void*, const void*))celix_utils_stringEquals,
+        NULL);
     if (!(*server)->entries) {
         return CELIX_ENOMEM;
     }
@@ -161,10 +158,18 @@ celix_status_t endpointDiscoveryServer_create(discovery_t *discovery,
 
     unsigned int port_counter = 0;
     char newPort[10];
+    bool bindToAllInterfaces = celix_bundleContext_getPropertyAsBool(context, CELIX_DISCOVERY_BIND_ON_ALL_INTERFACES, CELIX_DISCOVERY_BIND_ON_ALL_INTERFACES_DEFAULT);
 
     do {
+        char *listeningPorts = NULL;
+        if (bindToAllInterfaces) {
+            asprintf(&listeningPorts,"0.0.0.0:%s", port);
+        } else {
+            asprintf(&listeningPorts,"%s:%s", (*server)->ip, port);
+        }
+
         const char *options[] = {
-                "listening_ports", port,
+                "listening_ports", listeningPorts,
                 "num_threads", DEFAULT_SERVER_THREADS,
                 NULL
         };
@@ -173,7 +178,7 @@ celix_status_t endpointDiscoveryServer_create(discovery_t *discovery,
 
         if ((*server)->ctx != NULL)
         {
-            celix_logHelper_info(discovery->loghelper, "Starting discovery server on port %s...", port);
+            celix_logHelper_info(discovery->loghelper, "Starting discovery server on port %s...", listeningPorts);
         }
         else {
             errno = 0;
@@ -192,6 +197,8 @@ celix_status_t endpointDiscoveryServer_create(discovery_t *discovery,
 
         }
 
+        free(listeningPorts);
+
     } while(((*server)->ctx == NULL) && (port_counter < max_ep_num));
 
     (*server)->port = strdup(port);
@@ -199,13 +206,13 @@ celix_status_t endpointDiscoveryServer_create(discovery_t *discovery,
     return status;
 }
 
-celix_status_t endpointDiscoveryServer_getUrl(endpoint_discovery_server_t *server, char* url)
-{
+celix_status_t endpointDiscoveryServer_getUrl(endpoint_discovery_server_t *server, char* url, size_t maxLenUrl) {
+
     celix_status_t status = CELIX_BUNDLE_EXCEPTION;
 
     if (server->ip && server->port && server->path) {
-        sprintf(url, "http://%s:%s/%s", server->ip, server->port, server->path);
-        status = CELIX_SUCCESS;
+        int written = snprintf(url, maxLenUrl, "http://%s:%s/%s", server->ip, server->port, server->path);
+        status = written < maxLenUrl && written > 0 ? CELIX_SUCCESS : CELIX_ILLEGAL_ARGUMENT;
     }
 
     return status;
@@ -290,8 +297,7 @@ celix_status_t endpointDiscoveryServer_removeEndpoint(endpoint_discovery_server_
 }
 
 static char* format_path(const char* path) {
-    char* result = strdup(path);
-    result = utils_stringTrim(result);
+    char* result = celix_utils_trim(path);
     // check whether the path starts with a leading slash...
     if (result[0] != '/') {
         size_t len = strlen(result);
@@ -303,11 +309,9 @@ static char* format_path(const char* path) {
     return result;
 }
 
-static celix_status_t endpointDiscoveryServer_getEndpoints(endpoint_discovery_server_t *server, const char* the_endpoint_id, array_list_pt *endpoints) {
-    celix_status_t status;
-
-    status = arrayList_create(endpoints);
-    if (status != CELIX_SUCCESS) {
+static celix_status_t endpointDiscoveryServer_getEndpoints(endpoint_discovery_server_t *server, const char* the_endpoint_id, celix_array_list_t** endpoints) {
+    *endpoints = celix_arrayList_create();
+    if (!(*endpoints)) {
         return CELIX_ENOMEM;
     }
 
@@ -320,15 +324,15 @@ static celix_status_t endpointDiscoveryServer_getEndpoints(endpoint_discovery_se
         if (the_endpoint_id == NULL || strcmp(the_endpoint_id, endpoint_id) == 0) {
             endpoint_description_t *endpoint = hashMapEntry_getValue(entry);
 
-            arrayList_add(*endpoints, endpoint);
+            celix_arrayList_add(*endpoints, endpoint);
         }
     }
     hashMapIterator_destroy(iter);
 
-    return status;
+    return CELIX_SUCCESS;
 }
 
-static int endpointDiscoveryServer_writeEndpoints(struct mg_connection* conn, array_list_pt endpoints) {
+static int endpointDiscoveryServer_writeEndpoints(struct mg_connection* conn, celix_array_list_t* endpoints) {
     celix_status_t status;
     int rv = CIVETWEB_REQUEST_NOT_HANDLED;
 
@@ -357,14 +361,14 @@ static int endpointDiscoveryServer_writeEndpoints(struct mg_connection* conn, ar
 static int endpointDiscoveryServer_returnAllEndpoints(endpoint_discovery_server_t *server, struct mg_connection* conn) {
     int status = CIVETWEB_REQUEST_NOT_HANDLED;
 
-    array_list_pt endpoints = NULL;
+    celix_array_list_t* endpoints = NULL;
 
     if (celixThreadMutex_lock(&server->serverLock) == CELIX_SUCCESS) {
         endpointDiscoveryServer_getEndpoints(server, NULL, &endpoints);
         if (endpoints) {
             status = endpointDiscoveryServer_writeEndpoints(conn, endpoints);
 
-            arrayList_destroy(endpoints);
+            celix_arrayList_destroy(endpoints);
         }
 
 
@@ -378,14 +382,13 @@ static int endpointDiscoveryServer_returnAllEndpoints(endpoint_discovery_server_
 static int endpointDiscoveryServer_returnEndpoint(endpoint_discovery_server_t *server, struct mg_connection* conn, const char* endpoint_id) {
     int status = CIVETWEB_REQUEST_NOT_HANDLED;
 
-    array_list_pt endpoints = NULL;
+    celix_array_list_t* endpoints = NULL;
 
     if (celixThreadMutex_lock(&server->serverLock) == CELIX_SUCCESS) {
         endpointDiscoveryServer_getEndpoints(server, endpoint_id, &endpoints);
         if (endpoints) {
             status = endpointDiscoveryServer_writeEndpoints(conn, endpoints);
-
-            arrayList_destroy(endpoints);
+            celix_arrayList_destroy(endpoints);
         }
 
         celixThreadMutex_unlock(&server->serverLock);
@@ -398,10 +401,10 @@ static int endpointDiscoveryServer_callback(struct mg_connection* conn) {
     int status = CIVETWEB_REQUEST_NOT_HANDLED;
 
     const struct mg_request_info *request_info = mg_get_request_info(conn);
-    if (request_info->uri != NULL && strcmp("GET", request_info->request_method) == 0) {
+    if (request_info->request_uri != NULL && strcmp("GET", request_info->request_method) == 0) {
         endpoint_discovery_server_t *server = request_info->user_data;
 
-        const char *uri = request_info->uri;
+        const char *uri = request_info->request_uri;
         const size_t path_len = strlen(server->path);
         const size_t uri_len = strlen(uri);
 

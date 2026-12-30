@@ -21,15 +21,16 @@
 # To build these example:
 # - build and install celix
 # - Create a new build project dir and cd to it
-# - set the MAKE_FIND_ROOT_PATH to the install location
+# - set the CMAKE_FIND_ROOT_PATH to the install location
 #   of Celix (e.g. /opt/local) if this is different from
 #   /usr or /usr/local
 # - cmake <loc_to_celix_src>/examples
 # - make -j all
 
-cmake_minimum_required (VERSION 3.4)
-project (CelixUse C CXX)
+cmake_minimum_required (VERSION 3.14)
+cmake_policy(SET CMP0068 NEW)
+project (CelixUse C CXX ASM)
 set(CMAKE_C_FLAGS "-D_GNU_SOURCE -std=gnu99 ${CMAKE_C_FLAGS}")
-set(CMAKE_CXX_STANDARD 11)
+set(CMAKE_CXX_STANDARD 17)
 find_package(Celix REQUIRED)
-add_subdirectory(celix-examples examples)
+add_subdirectory(celix-examples)

@@ -20,7 +20,10 @@
 
 #include "celix_bundle_context.h"
 #include "celix_constants.h"
-#include "utils.h"
+#include "celix_compiler.h"
+#include "celix_array_list.h"
+#include "celix_threads.h"
+#include "celix_utils.h"
 
 #include "remote_interceptors_handler.h"
 
@@ -39,7 +42,7 @@ struct remote_interceptors_handler {
     celix_thread_mutex_t lock;
 };
 
-static int referenceCompare(const void *a, const void *b);
+static int referenceCompare(celix_array_list_entry_t a, celix_array_list_entry_t b);
 
 static void remoteInterceptorsHandler_addInterceptor(void *handle, void *svc, const celix_properties_t *props);
 static void remoteInterceptorsHandler_removeInterceptor(void *handle, void *svc, const celix_properties_t *props);
@@ -60,8 +63,7 @@ celix_status_t remoteInterceptorsHandler_create(celix_bundle_context_t *ctx, rem
         if (status == CELIX_SUCCESS) {
             // Create service tracker here, and not in the activator
             celix_service_tracking_options_t opts = CELIX_EMPTY_SERVICE_TRACKING_OPTIONS;
-            opts.filter.serviceName = REMOTE_INTERCEPTOR_SERVICE_NAME;
-            opts.filter.ignoreServiceLanguage = true;
+            opts.filter.serviceName = CELIX_RSA_REMOTE_INTERCEPTOR_SERVICE_NAME;
             opts.callbackHandle = *handler;
             opts.addWithProperties = remoteInterceptorsHandler_addInterceptor;
             opts.removeWithProperties = remoteInterceptorsHandler_removeInterceptor;
@@ -90,8 +92,8 @@ void remoteInterceptorsHandler_addInterceptor(void *handle, void *svc, const cel
     celixThreadMutex_lock(&handler->lock);
 
     bool exists = false;
-    for (uint32_t i = 0; i < arrayList_size(handler->interceptors); i++) {
-        entry_t *entry = arrayList_get(handler->interceptors, i);
+    for (uint32_t i = 0; i < celix_arrayList_size(handler->interceptors); i++) {
+        entry_t *entry = celix_arrayList_get(handler->interceptors, i);
         if (entry->interceptor == svc) {
             exists = true;
         }
@@ -102,21 +104,22 @@ void remoteInterceptorsHandler_addInterceptor(void *handle, void *svc, const cel
         entry->interceptor = svc;
         celix_arrayList_add(handler->interceptors, entry);
 
-        celix_arrayList_sort(handler->interceptors, referenceCompare);
+        celix_arrayList_sortEntries(handler->interceptors, referenceCompare);
     }
 
     celixThreadMutex_unlock(&handler->lock);
 }
 
-void remoteInterceptorsHandler_removeInterceptor(void *handle, void *svc, __attribute__((unused)) const celix_properties_t *props) {
+void remoteInterceptorsHandler_removeInterceptor(void *handle, void *svc, const celix_properties_t *props CELIX_UNUSED) {
     remote_interceptors_handler_t *handler = handle;
 
     celixThreadMutex_lock(&handler->lock);
 
-    for (uint32_t i = 0; i < arrayList_size(handler->interceptors); i++) {
-        entry_t *entry = arrayList_get(handler->interceptors, i);
+    for (int i = 0; i < celix_arrayList_size(handler->interceptors); i++) {
+        entry_t *entry = celix_arrayList_get(handler->interceptors, i);
         if (entry->interceptor == svc) {
-            arrayList_remove(handler->interceptors, i);
+            celix_arrayList_removeAt(handler->interceptors, i);
+            free(entry);
             break;
         }
     }
@@ -129,12 +132,12 @@ bool remoteInterceptorHandler_invokePreExportCall(remote_interceptors_handler_t 
 
     celixThreadMutex_lock(&handler->lock);
 
-    if (*metadata == NULL && arrayList_size(handler->interceptors) > 0) {
+    if (*metadata == NULL && celix_arrayList_size(handler->interceptors) > 0) {
         *metadata = celix_properties_create();
     }
 
-    for (uint32_t i = arrayList_size(handler->interceptors); i > 0; i--) {
-        entry_t *entry = arrayList_get(handler->interceptors, i - 1);
+    for (uint32_t i = celix_arrayList_size(handler->interceptors); i > 0; i--) {
+        entry_t *entry = celix_arrayList_get(handler->interceptors, i - 1);
 
         cont = entry->interceptor->preExportCall(entry->interceptor->handle, svcProperties, functionName, *metadata);
         if (!cont) {
@@ -150,8 +153,8 @@ bool remoteInterceptorHandler_invokePreExportCall(remote_interceptors_handler_t 
 void remoteInterceptorHandler_invokePostExportCall(remote_interceptors_handler_t *handler, const celix_properties_t *svcProperties, const char *functionName, celix_properties_t *metadata) {
     celixThreadMutex_lock(&handler->lock);
 
-    for (uint32_t i = arrayList_size(handler->interceptors); i > 0; i--) {
-        entry_t *entry = arrayList_get(handler->interceptors, i - 1);
+    for (uint32_t i = celix_arrayList_size(handler->interceptors); i > 0; i--) {
+        entry_t *entry = celix_arrayList_get(handler->interceptors, i - 1);
 
         entry->interceptor->postExportCall(entry->interceptor->handle, svcProperties, functionName, metadata);
     }
@@ -164,12 +167,12 @@ bool remoteInterceptorHandler_invokePreProxyCall(remote_interceptors_handler_t *
 
     celixThreadMutex_lock(&handler->lock);
 
-    if (*metadata == NULL && arrayList_size(handler->interceptors) > 0) {
+    if (*metadata == NULL && celix_arrayList_size(handler->interceptors) > 0) {
         *metadata = celix_properties_create();
     }
 
-    for (uint32_t i = 0; i < arrayList_size(handler->interceptors); i++) {
-        entry_t *entry = arrayList_get(handler->interceptors, i);
+    for (uint32_t i = 0; i < celix_arrayList_size(handler->interceptors); i++) {
+        entry_t *entry = celix_arrayList_get(handler->interceptors, i);
 
         cont = entry->interceptor->preProxyCall(entry->interceptor->handle, svcProperties, functionName, *metadata);
         if (!cont) {
@@ -185,8 +188,8 @@ bool remoteInterceptorHandler_invokePreProxyCall(remote_interceptors_handler_t *
 void remoteInterceptorHandler_invokePostProxyCall(remote_interceptors_handler_t *handler, const celix_properties_t *svcProperties, const char *functionName, celix_properties_t *metadata) {
     celixThreadMutex_lock(&handler->lock);
 
-    for (uint32_t i = 0; i < arrayList_size(handler->interceptors); i++) {
-        entry_t *entry = arrayList_get(handler->interceptors, i);
+    for (uint32_t i = 0; i < celix_arrayList_size(handler->interceptors); i++) {
+        entry_t *entry = celix_arrayList_get(handler->interceptors, i);
 
         entry->interceptor->postProxyCall(entry->interceptor->handle, svcProperties, functionName, metadata);
     }
@@ -194,15 +197,15 @@ void remoteInterceptorHandler_invokePostProxyCall(remote_interceptors_handler_t 
     celixThreadMutex_unlock(&handler->lock);
 }
 
-int referenceCompare(const void *a, const void *b) {
-    const entry_t *aEntry = a;
-    const entry_t *bEntry = b;
+int referenceCompare(celix_array_list_entry_t a, celix_array_list_entry_t b) {
+    const entry_t *aEntry = a.voidPtrVal;
+    const entry_t *bEntry = b.voidPtrVal;
 
-    long servIdA = celix_properties_getAsLong(aEntry->properties, OSGI_FRAMEWORK_SERVICE_ID, 0);
-    long servIdB = celix_properties_getAsLong(bEntry->properties, OSGI_FRAMEWORK_SERVICE_ID, 0);
+    long servIdA = celix_properties_getAsLong(aEntry->properties, CELIX_FRAMEWORK_SERVICE_ID, 0);
+    long servIdB = celix_properties_getAsLong(bEntry->properties, CELIX_FRAMEWORK_SERVICE_ID, 0);
 
-    long servRankingA = celix_properties_getAsLong(aEntry->properties, OSGI_FRAMEWORK_SERVICE_RANKING, 0);
-    long servRankingB = celix_properties_getAsLong(bEntry->properties, OSGI_FRAMEWORK_SERVICE_RANKING, 0);
+    long servRankingA = celix_properties_getAsLong(aEntry->properties, CELIX_FRAMEWORK_SERVICE_RANKING, 0);
+    long servRankingB = celix_properties_getAsLong(bEntry->properties, CELIX_FRAMEWORK_SERVICE_RANKING, 0);
 
     return celix_utils_compareServiceIdsAndRanking(servIdA, servRankingA, servIdB, servRankingB);
 }

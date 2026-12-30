@@ -20,7 +20,10 @@
 #include "gtest/gtest.h"
 
 #include <remote_constants.h>
-#include "celix_api.h"
+#include "celix_framework_factory.h"
+#include "celix_bundle_context.h"
+#include "celix_compiler.h"
+#include "celix_constants.h"
 #include "calculator_service.h"
 
 extern "C" {
@@ -30,18 +33,19 @@ extern "C" {
 
 #define TST_CONFIGURATION_TYPE "org.amdatu.remote.admin.http"
 
-    static celix_framework_t *framework = NULL;
-    static celix_bundle_context_t *context = NULL;
+    static celix_framework_t *framework = nullptr;
+    static celix_bundle_context_t *context = nullptr;
 
     long calcSvcId = -1L;
 
     static void setupFm(void) {
-        celix_properties_t *fwProperties = celix_properties_load("config.properties");
-        ASSERT_TRUE(fwProperties != NULL);
+        celix_properties_t *fwProperties = nullptr;
+        EXPECT_EQ(CELIX_SUCCESS, celix_properties_load("config.properties", 0, &fwProperties));
+        ASSERT_TRUE(fwProperties != nullptr);
         framework = celix_frameworkFactory_createFramework(fwProperties);
-        ASSERT_TRUE(framework != NULL);
+        ASSERT_TRUE(framework != nullptr);
         context = celix_framework_getFrameworkContext(framework);
-        ASSERT_TRUE(context != NULL);
+        ASSERT_TRUE(context != nullptr);
 
 
         calcSvcId = celix_bundleContext_findService(context, CALCULATOR_SERVICE);
@@ -52,7 +56,7 @@ extern "C" {
         celix_frameworkFactory_destroyFramework(framework);
     }
 
-    static void testServicesCallback(void *handle __attribute__((unused)), void *svc) {
+    static void testServicesCallback(void *handle CELIX_UNUSED, void *svc) {
         auto* rsa = static_cast<remote_service_admin_service_t*>(svc);
         celix_array_list_t *exported = celix_arrayList_create();
         celix_array_list_t *imported = celix_arrayList_create();
@@ -71,52 +75,51 @@ extern "C" {
 
     static void testServices(void) {
         celix_service_use_options_t opts{};
-        opts.filter.serviceName = OSGI_RSA_REMOTE_SERVICE_ADMIN;
+        opts.filter.serviceName = CELIX_RSA_REMOTE_SERVICE_ADMIN;
         opts.use = testServicesCallback;
-        opts.filter.ignoreServiceLanguage = true;
         opts.waitTimeoutInSeconds = 0.25;
         bool called = celix_bundleContext_useServiceWithOptions(context, &opts);
         ASSERT_TRUE(called);
     }
 
-    static void testExportServiceCallback(void *handle __attribute__((unused)), void *svc) {
+    static void testExportServiceCallback(void *handle CELIX_UNUSED, void *svc) {
         auto* rsa = static_cast<remote_service_admin_service_t*>(svc);
 
         char strSvcId[64];
         snprintf(strSvcId, 64, "%li", calcSvcId);
 
-        celix_array_list_t *svcRegistration = NULL;
-        int rc = rsa->exportService(rsa->admin, strSvcId, NULL, &svcRegistration);
+        celix_array_list_t *svcRegistration = nullptr;
+        int rc = rsa->exportService(rsa->admin, strSvcId, nullptr, &svcRegistration);
         ASSERT_EQ(CELIX_SUCCESS, rc);
 
         ASSERT_EQ(1, celix_arrayList_size(svcRegistration));
 
-        rc = rsa->exportRegistration_close(rsa->admin,(export_registration_t *)(arrayList_get(svcRegistration,0)));
+        rc = rsa->exportRegistration_close(rsa->admin,(export_registration_t *)(celix_arrayList_get(svcRegistration,0)));
         ASSERT_EQ(CELIX_SUCCESS, rc);
+        celix_arrayList_destroy(svcRegistration);
     }
 
 
     static void testExportService(void) {
         celix_service_use_options_t opts{};
-        opts.filter.serviceName = OSGI_RSA_REMOTE_SERVICE_ADMIN;
+        opts.filter.serviceName = CELIX_RSA_REMOTE_SERVICE_ADMIN;
         opts.use = testExportServiceCallback;
-        opts.filter.ignoreServiceLanguage = true;
         opts.waitTimeoutInSeconds = 0.25;
         bool called = celix_bundleContext_useServiceWithOptions(context, &opts);
         ASSERT_TRUE(called);
     }
 
-    static void testImportServiceCallback(void *handle __attribute__((unused)), void *svc) {
+    static void testImportServiceCallback(void *handle CELIX_UNUSED, void *svc) {
         thread_local bool init = true;
         thread_local endpoint_description_t *endpoint = nullptr;
         if (init) {
             auto *rsa = static_cast<remote_service_admin_service_t *>(svc);
             celix_properties_t *props = celix_properties_create();
-            celix_properties_set(props, OSGI_RSA_ENDPOINT_SERVICE_ID, "42");
-            celix_properties_set(props, OSGI_RSA_ENDPOINT_FRAMEWORK_UUID, "eec5404d-51d0-47ef-8d86-c825a8beda42");
-            celix_properties_set(props, OSGI_RSA_ENDPOINT_ID, "eec5404d-51d0-47ef-8d86-c825a8beda42-42");
-            celix_properties_set(props, OSGI_RSA_SERVICE_IMPORTED_CONFIGS, TST_CONFIGURATION_TYPE);
-            celix_properties_set(props, OSGI_FRAMEWORK_OBJECTCLASS, "org.apache.celix.Example");
+            celix_properties_set(props, CELIX_RSA_ENDPOINT_SERVICE_ID, "42");
+            celix_properties_set(props, CELIX_RSA_ENDPOINT_FRAMEWORK_UUID, "eec5404d-51d0-47ef-8d86-c825a8beda42");
+            celix_properties_set(props, CELIX_RSA_ENDPOINT_ID, "eec5404d-51d0-47ef-8d86-c825a8beda42-42");
+            celix_properties_set(props, CELIX_RSA_SERVICE_IMPORTED_CONFIGS, TST_CONFIGURATION_TYPE);
+            celix_properties_set(props, CELIX_FRAMEWORK_SERVICE_NAME, "org.apache.celix.Example");
 
             int rc = endpointDescription_create(props, &endpoint);
             ASSERT_EQ(CELIX_SUCCESS, rc);
@@ -135,9 +138,8 @@ extern "C" {
 
     static void testImportService(void) {
         celix_service_use_options_t opts{};
-        opts.filter.serviceName = OSGI_RSA_REMOTE_SERVICE_ADMIN;
+        opts.filter.serviceName = CELIX_RSA_REMOTE_SERVICE_ADMIN;
         opts.use = testImportServiceCallback;
-        opts.filter.ignoreServiceLanguage = true;
         opts.waitTimeoutInSeconds = 0.25;
 
         //first call -> init
@@ -154,27 +156,10 @@ extern "C" {
     }
 
     static void testBundles(void) {
-        array_list_pt bundles = NULL;
-
-        int rc = bundleContext_getBundles(context, &bundles);
-        ASSERT_EQ(0, rc);
-        ASSERT_EQ(3, arrayList_size(bundles)); //framework, rsa_dfi & calc
-
-        /*
-        int size = arrayList_size(bundles);
-        int i;
-        for (i = 0; i < size; i += 1) {
-            celix_bundle_t *bundle = NULL;
-            module_pt module = NULL;
-            char *name = NULL;
-
-            bundle = (celix_bundle_t *) arrayList_get(bundles, i);
-            bundle_getCurrentModule(bundle, &module);
-            module_getSymbolicName(module, &name);
-            printf("got bundle with symbolic name '%s'", name);
-        }*/
-
-        arrayList_destroy(bundles);
+        celix_array_list_t* bundles = celix_bundleContext_listBundles(context);
+        ASSERT_NE(nullptr, bundles);
+        ASSERT_EQ(2, celix_arrayList_size(bundles)); //rsa_dfi & calc (note framework bundle is not included)
+        celix_arrayList_destroy(bundles);
     }
 
 }

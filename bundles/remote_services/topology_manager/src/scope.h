@@ -27,12 +27,13 @@
 #ifndef TOPOLOGY_SCOPE_H_
 #define TOPOLOGY_SCOPE_H_
 
-#include "celixbool.h"
+#include <stdbool.h>
+
 #include "celix_errno.h"
 #include "celix_threads.h"
 #include "hash_map.h"
 #include "endpoint_description.h"
-#include "properties.h"
+#include "celix_properties.h"
 #include "service_reference.h"
 #include "tm_scope.h"
 

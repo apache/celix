@@ -24,8 +24,7 @@
  *  \copyright  Apache License, Version 2.0
  */
 
-#include "celixbool.h"
-#include <stdio.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <math.h>
 #include <stdint.h>
@@ -359,7 +358,7 @@ hash_map_iterator_pt hashMapIterator_create(hash_map_pt map) {
     return iterator;
 }
 
-UTILS_EXPORT hash_map_iterator_t hashMapIterator_construct(hash_map_pt map) {
+hash_map_iterator_t hashMapIterator_construct(hash_map_pt map) {
     hash_map_iterator_t iter;
     memset(&iter, 0, sizeof(iter));
     hashMapIterator_init(map, &iter);

@@ -21,7 +21,7 @@ add_celix_bundle(http_admin
         src/websocket_admin.c
         src/activator.c
         src/service_tree.c
-    VERSION 0.0.1
+    VERSION 1.0.0
     SYMBOLIC_NAME "apache_celix_http_admin"
     GROUP "Celix/HTTP_admin"
     NAME "Apache Celix HTTP Admin"
@@ -30,10 +30,6 @@ add_celix_bundle(http_admin
 target_include_directories(http_admin PRIVATE src)
 
 target_link_libraries(http_admin PUBLIC Celix::http_admin_api)
-celix_bundle_private_libs(http_admin civetweb_shared)
-file(MAKE_DIRECTORY resources)
-celix_bundle_add_dir(http_admin resources/ DESTINATION root/)
-
 
 install_celix_bundle(http_admin EXPORT celix COMPONENT http_admin)
 #Setup target aliases to match external usage
