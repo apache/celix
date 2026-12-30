@@ -43,7 +43,7 @@ if (SHELL)
             src/unload_command.c
             src/help_command.c
             src/dm_shell_list_command.c
-            src/dm_shell_plantuml.c
+            src/celix_dm_shell_plantuml.c
             src/query_command.c
             src/quit_command.c
             src/std_commands.c
