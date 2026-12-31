@@ -30,6 +30,7 @@
 #include "celix_compiler.h"
 #include "celix_dependency_manager.h"
 #include "celix_framework.h"
+#include "framework_private.h"
 #include "dm_component_impl.h"
 #include "dm_dependency_manager_impl.h"
 
@@ -260,10 +261,6 @@ celix_array_list_t * celix_dependencyManager_createInfos(celix_dependency_manage
 static void celix_dm_allComponentsActiveCallback(void *handle, const celix_bundle_t *bnd) {
 	bool *allActivePtr = handle;
 
-    if (celix_bundle_getState(bnd) != CELIX_BUNDLE_STATE_ACTIVE) {
-        return;
-    }
-
 	celix_bundle_context_t *context = celix_bundle_getContext(bnd);
 	celix_dependency_manager_t *mng = celix_bundleContext_getDependencyManager(context);
     bool allActive = celix_dependencyManager_areComponentsActive(mng);
@@ -274,8 +271,10 @@ static void celix_dm_allComponentsActiveCallback(void *handle, const celix_bundl
 
 bool celix_dependencyManager_allComponentsActive(celix_dependency_manager_t *manager) {
 	bool allActive = true;
-	celix_bundleContext_useBundles(manager->ctx, &allActive, celix_dm_allComponentsActiveCallback);
-	return allActive;
+    size_t nrOfSkippedBundles = 0;
+    celix_framework_t* fw = celix_bundleContext_getFramework(manager->ctx);
+    celix_framework_useActiveBundlesInternal(fw, true, &allActive, celix_dm_allComponentsActiveCallback, &nrOfSkippedBundles);
+    return allActive && nrOfSkippedBundles == 0;
 }
 
 size_t celix_dependencyManager_nrOfComponents(celix_dependency_manager_t *mng) {

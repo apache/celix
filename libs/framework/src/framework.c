@@ -1533,8 +1533,56 @@ celix_status_t fw_invokeFrameworkListener(framework_pt framework, framework_list
  **********************************************************************************************************************
  **********************************************************************************************************************/
 
-static size_t celix_framework_useBundlesInternal(framework_t *fw, bool includeFrameworkBundle, bool onlyActive, void *callbackHandle, void(*use)(void *handle, const bundle_t *bnd)) {
+static bool celix_framework_useBundleInternal(framework_t *fw, bool onlyActive, long bundleId, void *callbackHandle, void(*use)(void *handle, const bundle_t *bnd), bool *skipped) {
+    if (skipped != NULL) {
+        *skipped = false;
+    }
+    if (bundleId < 0) {
+        return false;
+    }
+
+    celix_bundle_entry_t*entry = celix_framework_bundleEntry_getBundleEntryAndIncreaseUseCount(fw, bundleId);
+    if (entry == NULL) {
+        framework_logIfError(fw->logger, CELIX_FRAMEWORK_EXCEPTION, NULL, "Bundle with id %li is not installed", bundleId);
+        return false;
+    }
+    celix_auto(celix_bundle_entry_use_guard_t) entryGuard = celix_bundleEntryUseGuard_init(entry);
+
+    bool called = false;
+    bool locked = false;
+    if (onlyActive) {
+        if (celix_framework_isCurrentThreadTheEventLoop(fw)) {
+            // Do not block on the bundle state transition lock from the event loop thread to avoid ABBA deadlock:
+            // https://github.com/apache/celix/pull/645
+            if (celixThreadRwlock_tryReadLock(&entry->fsmMutex) == CELIX_SUCCESS) {
+                locked = true;
+            } else if (skipped != NULL) {
+                *skipped = true;
+            }
+        } else {
+            celixThreadRwlock_readLock(&entry->fsmMutex);
+            locked = true;
+        }
+    }
+    if (onlyActive && !locked) {
+        // Skip bundles that are currently changing state
+        return false;
+    }
+
+    celix_bundle_state_e bndState = celix_bundle_getState(entry->bnd);
+    if (!onlyActive || bndState == CELIX_BUNDLE_STATE_ACTIVE || bndState == CELIX_BUNDLE_STATE_STARTING) {
+        use(callbackHandle, entry->bnd);
+        called = true;
+    }
+    if (locked) {
+        celixThreadRwlock_unlock(&entry->fsmMutex);
+    }
+    return called;
+}
+
+static size_t celix_framework_useBundlesInternal(framework_t *fw, bool includeFrameworkBundle, bool onlyActive, void *callbackHandle, void(*use)(void *handle, const bundle_t *bnd), size_t *nrOfSkipped) {
     size_t count = 0;
+    size_t skipped = 0;
     celix_array_list_t *bundleIds = celix_arrayList_create();
 
     celixThreadMutex_lock(&fw->installedBundles.mutex);
@@ -1553,51 +1601,38 @@ static size_t celix_framework_useBundlesInternal(framework_t *fw, bool includeFr
     size = celix_arrayList_size(bundleIds);
     for (int i = 0; i < size; ++i) {
         long bndId = celix_arrayList_getLong(bundleIds, i);
-        bool called = celix_framework_useBundle(fw, onlyActive, bndId, callbackHandle, use);
+        bool bndSkipped = false;
+        bool called = celix_framework_useBundleInternal(fw, onlyActive, bndId, callbackHandle, use, &bndSkipped);
         if (called) {
             ++count;
         }
+        if (bndSkipped) {
+            ++skipped;
+        }
     }
 
+    if (nrOfSkipped != NULL) {
+        *nrOfSkipped = skipped;
+    }
     celix_arrayList_destroy(bundleIds);
     return count;
 
 }
 
 size_t celix_framework_useBundles(framework_t *fw, bool includeFrameworkBundle, void *callbackHandle, void(*use)(void *handle, const bundle_t *bnd)) {
-    return celix_framework_useBundlesInternal(fw, includeFrameworkBundle, false, callbackHandle, use);
+    return celix_framework_useBundlesInternal(fw, includeFrameworkBundle, false, callbackHandle, use, NULL);
 }
 
 size_t celix_framework_useActiveBundles(framework_t *fw, bool includeFrameworkBundle, void *callbackHandle, void(*use)(void *handle, const bundle_t *bnd)) {
-    return celix_framework_useBundlesInternal(fw, includeFrameworkBundle, true, callbackHandle, use);
+    return celix_framework_useBundlesInternal(fw, includeFrameworkBundle, true, callbackHandle, use, NULL);
+}
+
+size_t celix_framework_useActiveBundlesInternal(framework_t *fw, bool includeFrameworkBundle, void *callbackHandle, void(*use)(void *handle, const bundle_t *bnd), size_t *nrOfSkipped) {
+    return celix_framework_useBundlesInternal(fw, includeFrameworkBundle, true, callbackHandle, use, nrOfSkipped);
 }
 
 bool celix_framework_useBundle(framework_t *fw, bool onlyActive, long bundleId, void *callbackHandle, void(*use)(void *handle, const bundle_t *bnd)) {
-    bool called = false;
-    if (bundleId >= 0) {
-        celix_bundle_entry_t*entry = celix_framework_bundleEntry_getBundleEntryAndIncreaseUseCount(fw,
-                                                                                                              bundleId);
-        if (entry != NULL) {
-            if (onlyActive) {
-                celixThreadRwlock_readLock(&entry->fsmMutex);
-            }
-            celix_bundle_state_e bndState = celix_bundle_getState(entry->bnd);
-            if (onlyActive && (bndState == CELIX_BUNDLE_STATE_ACTIVE || bndState == CELIX_BUNDLE_STATE_STARTING)) {
-                use(callbackHandle, entry->bnd);
-                called = true;
-            } else if (!onlyActive) {
-                use(callbackHandle, entry->bnd);
-                called = true;
-            }
-            if (onlyActive) {
-                celixThreadRwlock_unlock(&entry->fsmMutex);
-            }
-            celix_bundleEntry_decreaseUseCount(entry);
-        } else {
-            framework_logIfError(fw->logger, CELIX_FRAMEWORK_EXCEPTION, NULL, "Bundle with id %li is not installed", bundleId);
-        }
-    }
-    return called;
+    return celix_framework_useBundleInternal(fw, onlyActive, bundleId, callbackHandle, use, NULL);
 }
 
 long celix_framework_registerService(framework_t *fw, celix_bundle_t *bnd, const char* serviceName, void* svc, celix_service_factory_t *factory, celix_properties_t *properties) {

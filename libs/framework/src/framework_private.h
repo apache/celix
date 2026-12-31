@@ -332,6 +332,18 @@ void celix_framework_unregisterAsync(celix_framework_t* fw, celix_bundle_t* bnd,
 void celix_framework_unregister(celix_framework_t* fw, celix_bundle_t* bnd, long serviceId);
 
 /**
+ * @brief Use the currently active bundles and report how many bundles were skipped because a bundle state
+ * transition was in progress.
+ *
+ * Bundles are only skipped when this function is called from the Celix event loop thread.
+ */
+size_t celix_framework_useActiveBundlesInternal(celix_framework_t* fw,
+                                                bool includeFrameworkBundle,
+                                                void* callbackHandle,
+                                                void (*use)(void* handle, const celix_bundle_t* bnd),
+                                                size_t* nrOfSkippedBundles);
+
+/**
  * Wait til all service registration or unregistration events for a specific bundle are no longer present in the event queue.
  */
 void celix_framework_waitForAsyncRegistrations(celix_framework_t *fw, long bndId);
