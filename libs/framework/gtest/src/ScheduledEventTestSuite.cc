@@ -704,26 +704,27 @@ TEST_F(ScheduledEventTestSuite, CxxWaitForScheduledEventTest) {
 }
 
 #ifndef __APPLE__
+static __attribute__((nonnull(6))) void scheduledEventTimeoutLogCallback(void* handle, celix_log_level_e level, const char*, const char*, int, const char* format, va_list args) {
+    std::atomic<int>& count = *static_cast<std::atomic<int>*>(handle);
+    if (level == CELIX_LOG_LEVEL_WARNING) {
+        count.fetch_add(1);
+    }
+    FILE* output = stdout;
+    if (level == CELIX_LOG_LEVEL_FATAL || level == CELIX_LOG_LEVEL_ERROR || level == CELIX_LOG_LEVEL_WARNING) {
+        output = stderr;
+    }
+    fprintf(output, "%s: ", celix_logLevel_toString(level));
+    vfprintf(output, format, args);
+    fprintf(output, "\n");
+}
+
 TEST_F(ScheduledEventTestSuite, ScheduledEventTimeoutLogTest) {
     //Disabled for __APPLE__, because the expected timeout in celix_scheduledEvent_waitForRemoved does not always
     //trigger. see also ticket #587.
 
     //Given a framework with a log callback that counts the number of warning log messages
     std::atomic<int> logCount{0};
-    auto logCallback = [](void* handle, celix_log_level_e level, const char*, const char*, int, const char* format, va_list args){
-        std::atomic<int>& count = *static_cast<std::atomic<int>*>(handle);
-        if (level == CELIX_LOG_LEVEL_WARNING) {
-            count.fetch_add(1);
-        }
-        FILE* output = stdout;
-        if (level == CELIX_LOG_LEVEL_FATAL || level == CELIX_LOG_LEVEL_ERROR || level == CELIX_LOG_LEVEL_WARNING) {
-            output = stderr;
-        }
-        fprintf(output, "%s: ", celix_logLevel_toString(level));
-        vfprintf(output, format, args);
-        fprintf(output, "\n");
-    };
-    celix_framework_setLogCallback(fw->getCFramework(), &logCount, logCallback);
+    celix_framework_setLogCallback(fw->getCFramework(), &logCount, scheduledEventTimeoutLogCallback);
 
 
     //And a scheduled event with an initial delay of 1ms and an interval of 1ms that waits for 200ms in the callback

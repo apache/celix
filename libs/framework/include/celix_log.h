@@ -45,7 +45,10 @@ typedef struct celix_framework_logger celix_framework_logger_t; //opaque
 
 CELIX_FRAMEWORK_EXPORT celix_framework_logger_t* celix_frameworkLogger_create(celix_log_level_e activeLogLevel);
 CELIX_FRAMEWORK_EXPORT void celix_frameworkLogger_destroy(celix_framework_logger_t* logger);
-CELIX_FRAMEWORK_EXPORT void celix_frameworkLogger_setLogCallback(celix_framework_logger_t* logger, void* logHandle, void (*logFunction)(void* handle, celix_log_level_e level, const char* file, const char *function, int line, const char *format, va_list formatArgs));
+CELIX_FRAMEWORK_EXPORT void celix_frameworkLogger_setLogCallback(
+        celix_framework_logger_t* logger,
+        void* logHandle,
+        void (*logFunction)(void* handle, celix_log_level_e level, const char* file, const char *function, int line, const char *format, va_list formatArgs) __attribute__((format(printf, 6, 0))));
 CELIX_FRAMEWORK_EXPORT celix_framework_logger_t* celix_frameworkLogger_globalLogger();
 
 CELIX_FRAMEWORK_EXPORT void celix_framework_log(
@@ -55,7 +58,7 @@ CELIX_FRAMEWORK_EXPORT void celix_framework_log(
         const char *file,
         int line,
         const char *format,
-        ...) __attribute__((format(printf,6,7)));
+        ...) __attribute__((format(printf,6,7), nonnull(6)));
 
 CELIX_FRAMEWORK_EXPORT void celix_framework_logCode(
         celix_framework_logger_t* logger,
@@ -65,7 +68,7 @@ CELIX_FRAMEWORK_EXPORT void celix_framework_logCode(
         int line,
         celix_status_t code,
         const char *format,
-        ...) __attribute__((format(printf,7,8)));
+        ...) __attribute__((format(printf,7,8), nonnull(7)));
 
 CELIX_FRAMEWORK_EXPORT void celix_framework_vlog(
         celix_framework_logger_t* logger,
@@ -74,7 +77,7 @@ CELIX_FRAMEWORK_EXPORT void celix_framework_vlog(
         const char* function,
         int line,
         const char* format,
-        va_list args) __attribute__((format(printf,6,0)));
+        va_list args) __attribute__((format(printf,6,0), nonnull(6)));
 
 CELIX_FRAMEWORK_EXPORT void celix_framework_logTssErrors(celix_framework_logger_t*  logger, celix_log_level_e level);
 

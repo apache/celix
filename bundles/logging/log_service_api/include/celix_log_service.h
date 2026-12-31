@@ -50,38 +50,38 @@ typedef struct celix_log_service {
     /**
      * Logs a trace message, printf style.
      */
-    void (*trace)(void *handle, const char* format, ...) __attribute__((format(printf,2,3)));
+    void (*trace)(void *handle, const char* format, ...) __attribute__((format(printf,2,3), nonnull(2)));
 
     /**
      * Logs a debug message, printf style.
      */
-    void (*debug)(void *handle, const char* format, ...) __attribute__((format(printf,2,3)));
+    void (*debug)(void *handle, const char* format, ...) __attribute__((format(printf,2,3), nonnull(2)));
 
     /**
      * Logs a info message, printf style.
      */
-    void (*info)(void *handle, const char* format, ...) __attribute__((format(printf,2,3)));
+    void (*info)(void *handle, const char* format, ...) __attribute__((format(printf,2,3), nonnull(2)));
 
     /**
      * Logs a warning message, printf style.
      */
-    void (*warning)(void *handle, const char* format, ...) __attribute__((format(printf,2,3)));
+    void (*warning)(void *handle, const char* format, ...) __attribute__((format(printf,2,3), nonnull(2)));
 
     /**
      * Logs a error message, printf style.
      */
-    void (*error)(void *handle, const char* format, ...) __attribute__((format(printf,2,3)));
+    void (*error)(void *handle, const char* format, ...) __attribute__((format(printf,2,3), nonnull(2)));
 
     /**
      * Logs a fatal message, printf style.
      */
-    void (*fatal)(void *handle, const char* format, ...) __attribute__((format(printf,2,3)));
+    void (*fatal)(void *handle, const char* format, ...) __attribute__((format(printf,2,3), nonnull(2)));
 
     /**
      * Logs a message using the provided log level, printf style
      * Silently ignores log level CELIX_LOG_LEVEL_DISABLED.
      */
-    void (*log)(void *handle, celix_log_level_e level, const char* format, ...) __attribute__((format(printf,3,4)));
+    void (*log)(void *handle, celix_log_level_e level, const char* format, ...) __attribute__((format(printf,3,4), nonnull(3)));
 
     /**
      * Logs a message using the provided log level, printf style
@@ -97,7 +97,7 @@ typedef struct celix_log_service {
             const char* file,
             const char* function,
             int line,
-            const char* format, ...) __attribute__((format(printf,6,7)));
+            const char* format, ...) __attribute__((format(printf,6,7), nonnull(6)));
 
     /**
      * Log a message using a format string and va_list argument (vprintf style)
@@ -107,7 +107,7 @@ typedef struct celix_log_service {
             void *handle,
             celix_log_level_e level,
             const char* format,
-            va_list formatArgs) __attribute__((format(printf,3,0)));
+            va_list formatArgs) __attribute__((format(printf,3,0), nonnull(3)));
 
     /**
      * Log a detailed message using a format string and va_list argument (vprintf style)
@@ -125,7 +125,7 @@ typedef struct celix_log_service {
             const char* function,
             int line,
             const char* format,
-            va_list formatArgs) __attribute__((format(printf,6,0)));
+            va_list formatArgs) __attribute__((format(printf,6,0), nonnull(6)));
 } celix_log_service_t;
 
 #ifdef __cplusplus
