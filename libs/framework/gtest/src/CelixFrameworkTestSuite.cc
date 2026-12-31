@@ -20,12 +20,17 @@
 #include <gtest/gtest.h>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <thread>
 #include <future>
 
 #include "celix_launcher.h"
 #include "celix_framework_factory.h"
 #include "celix_framework.h"
+#include "celix_bundle_context.h"
+#include "celix_cleanup.h"
+#include "celix_dependency_manager.h"
 #include "framework_private.h"
 #include "celix_constants.h"
 #include "celix_log.h"
@@ -261,6 +266,159 @@ TEST_F(CelixFrameworkTestSuite, UseBundlesAndUseBundleTest) {
     EXPECT_FALSE(called); //note bnd2 is not active
     called = celix_framework_useBundle(fw, false, bndId2, nullptr, nop);
     EXPECT_TRUE(called);
+}
+
+namespace {
+constexpr const char* BLOCKING_START_RELEASE_SERVICE = "celix.test.blocking_start.release";
+
+struct BundleLifecycleSync {
+    long bndId;
+    std::mutex mutex{};
+    std::condition_variable cond{};
+    bool starting{false};
+    bool active{false};
+
+    bool waitForStarting() {
+        std::unique_lock<std::mutex> lock{mutex};
+        return cond.wait_for(lock, std::chrono::seconds(5), [this] { return starting; });
+    }
+
+    bool waitForActive() {
+        std::unique_lock<std::mutex> lock{mutex};
+        return cond.wait_for(lock, std::chrono::seconds(5), [this] { return active; });
+    }
+
+    bool isActive() {
+        std::lock_guard<std::mutex> lock{mutex};
+        return active;
+    }
+};
+
+void bundleEventCallback(void* handle, const celix_bundle_event_t* event) {
+    auto* sync = static_cast<BundleLifecycleSync*>(handle);
+    if (celix_bundle_getId(event->bnd) != sync->bndId) {
+        return;
+    }
+    if (event->type == CELIX_BUNDLE_EVENT_STARTING) {
+        std::lock_guard<std::mutex> lock{sync->mutex};
+        sync->starting = true;
+        sync->cond.notify_all();
+    } else if (event->type == CELIX_BUNDLE_EVENT_STARTED) {
+        std::lock_guard<std::mutex> lock{sync->mutex};
+        sync->active = true;
+        sync->cond.notify_all();
+    }
+}
+
+long createBundleLifecycleTracker(celix_bundle_context_t* ctx, BundleLifecycleSync& sync) {
+    celix_bundle_tracking_options_t opts{};
+    opts.callbackHandle = &sync;
+    opts.onBundleEvent = bundleEventCallback;
+    return celix_bundleContext_trackBundlesWithOptions(ctx, &opts);
+}
+} // namespace
+
+TEST_F(CelixFrameworkTestSuite, UseActiveBundlesOnEventLoopSkipsBundleInTransitionTest) {
+    celix_framework_t* fw = framework.get();
+    auto* ctx = celix_framework_getFrameworkContext(fw);
+    long bndId = celix_framework_installBundle(fw, BLOCKING_START_BUNDLE_LOCATION, false);
+    ASSERT_GT(bndId, CELIX_FRAMEWORK_BUNDLE_ID);
+
+    BundleLifecycleSync sync{bndId};
+    long trackerId = createBundleLifecycleTracker(ctx, sync);
+    ASSERT_GE(trackerId, 0);
+    celix_auto(celix_tracker_guard_t) trackerGuard = celix_trackerGuard_init(ctx, trackerId);
+
+    //Given a bundle start is in progress (the framework holds the bundle state lock while the activator blocks)
+    celix_framework_startBundleAsync(fw, bndId);
+    ASSERT_TRUE(sync.waitForStarting());
+
+    struct useData {
+        celix_framework_t* fw;
+        long bndId;
+        size_t usedCount;
+        bool useBundleCalled;
+    };
+    useData data{fw, bndId, 0, true};
+
+    //When useActiveBundles/useBundle are called from the event loop
+    long eventId = celix_framework_nextEventId(fw);
+    celix_framework_fireGenericEvent(fw, eventId, -1L, "test", &data, [](void* handle) {
+        auto* d = static_cast<useData*>(handle);
+        auto nop = [](void*, const celix_bundle_t*) {};
+        d->usedCount = celix_framework_useActiveBundles(d->fw, false, nullptr, nop);
+        d->useBundleCalled = celix_framework_useBundle(d->fw, true, d->bndId, nullptr, nop);
+    }, nullptr, nullptr);
+    celix_framework_waitForGenericEvent(fw, eventId);
+    celix_framework_waitForEmptyEventQueue(fw);
+
+    //Then the event loop did not block on the state transition and the starting bundle was skipped
+    EXPECT_FALSE(sync.isActive());
+    EXPECT_EQ(0, data.usedCount);
+    EXPECT_FALSE(data.useBundleCalled);
+
+    //And after the bundle start is finished the bundle is used again
+    int dummy = 0;
+    long svcId = celix_bundleContext_registerService(ctx, &dummy, BLOCKING_START_RELEASE_SERVICE, nullptr);
+    ASSERT_GE(svcId, 0);
+    ASSERT_TRUE(sync.waitForActive());
+
+    auto nop = [](void*, const celix_bundle_t*) {};
+    EXPECT_EQ(1, celix_framework_useActiveBundles(fw, false, nullptr, nop));
+    EXPECT_TRUE(celix_framework_useBundle(fw, true, bndId, nullptr, nop));
+
+    celix_bundleContext_unregisterService(ctx, svcId);
+    EXPECT_TRUE(celix_framework_stopBundle(fw, bndId));
+}
+
+TEST_F(CelixFrameworkTestSuite, AllComponentsActiveReturnsFalseWhenBundleIsInTransitionTest) {
+    celix_framework_t* fw = framework.get();
+    auto* ctx = celix_framework_getFrameworkContext(fw);
+    long bndId = celix_framework_installBundle(fw, BLOCKING_START_BUNDLE_LOCATION, false);
+    ASSERT_GT(bndId, CELIX_FRAMEWORK_BUNDLE_ID);
+
+    celix_dependency_manager_t* dm = celix_bundleContext_getDependencyManager(ctx);
+    ASSERT_NE(dm, nullptr);
+    ASSERT_TRUE(celix_dependencyManager_allComponentsActive(dm));
+
+    BundleLifecycleSync sync{bndId};
+    long trackerId = createBundleLifecycleTracker(ctx, sync);
+    ASSERT_GE(trackerId, 0);
+    celix_auto(celix_tracker_guard_t) trackerGuard = celix_trackerGuard_init(ctx, trackerId);
+
+    //Given a bundle start is in progress
+    celix_framework_startBundleAsync(fw, bndId);
+    ASSERT_TRUE(sync.waitForStarting());
+
+    struct allActiveData {
+        celix_dependency_manager_t* dm;
+        bool allActive;
+    };
+    allActiveData data{dm, true};
+
+    //When allComponentsActive is called from the event loop
+    long eventId = celix_framework_nextEventId(fw);
+    celix_framework_fireGenericEvent(fw, eventId, -1L, "test", &data, [](void* handle) {
+        auto* d = static_cast<allActiveData*>(handle);
+        d->allActive = celix_dependencyManager_allComponentsActive(d->dm);
+    }, nullptr, nullptr);
+    celix_framework_waitForGenericEvent(fw, eventId);
+    celix_framework_waitForEmptyEventQueue(fw);
+
+    //Then all components active is false, because the starting bundle was skipped
+    EXPECT_FALSE(sync.isActive());
+    EXPECT_FALSE(data.allActive);
+
+    //And after the bundle start is finished all components are active again
+    int dummy = 0;
+    long svcId = celix_bundleContext_registerService(ctx, &dummy, BLOCKING_START_RELEASE_SERVICE, nullptr);
+    ASSERT_GE(svcId, 0);
+    ASSERT_TRUE(sync.waitForActive());
+
+    EXPECT_TRUE(celix_dependencyManager_allComponentsActive(dm));
+
+    celix_bundleContext_unregisterService(ctx, svcId);
+    EXPECT_TRUE(celix_framework_stopBundle(fw, bndId));
 }
 
 class FrameworkFactoryTestSuite : public ::testing::Test {

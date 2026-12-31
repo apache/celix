@@ -98,6 +98,9 @@ CELIX_FRAMEWORK_EXPORT size_t celix_framework_useBundles(celix_framework_t* fw,
  * @warning Calling synchronous bundle-state changing functions (e.g. celix_bundleContext_stopBundle) from the callback
  * will lead to deadlocks.
  *
+ * @note When called from the Celix event loop thread, bundles that are currently in a state transition
+ * are skipped to avoid deadlocks.
+ *
  * @param fw                        The framework.
  * @param includeFrameworkBundle    If true the callback will also be triggered for the framework bundle.
  * @param callbackHandle            The data pointer, which will be used in the callbacks
@@ -125,6 +128,8 @@ CELIX_FRAMEWORK_EXPORT size_t celix_framework_useActiveBundles(celix_framework_t
  * @param use               The callback which will be called for the currently started bundles.
  *                          The bundle pointers are only guaranteed to be valid during the callback.
  * @return                  Returns true if the bundle is found and the callback is called.
+ *                          When called from the Celix event loop thread with onlyActive=true, the bundle is skipped
+ *                          without calling the callback if it is currently in a state transition.
  */
 CELIX_FRAMEWORK_EXPORT bool celix_framework_useBundle(celix_framework_t* fw,
                                                       bool onlyActive,

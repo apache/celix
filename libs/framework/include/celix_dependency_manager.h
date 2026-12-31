@@ -113,6 +113,8 @@ CELIX_FRAMEWORK_EXPORT bool celix_dependencyManager_areComponentsActive(celix_de
 
 /**
  * @brief Check if all components - for all bundles - are active (all required dependencies resolved).
+ *
+ * @note Returns false if a bundle is currently changing state (e.g. being started or stopped).
  */
 CELIX_FRAMEWORK_EXPORT bool celix_dependencyManager_allComponentsActive(celix_dependency_manager_t *manager);
 
@@ -143,6 +145,9 @@ CELIX_FRAMEWORK_EXPORT void celix_dependencyManager_wait(celix_dependency_manage
  * @param bndId The bundle id to get the info from.
  * @returns The dependency manager info for the provided bundle id or NULL if the bundle id is invalid or the bundle of
  *          the provided bundle id is not started.
+ *
+ * @note When called from the Celix event loop thread, NULL is returned if the bundle is currently in a state
+ * transition.
  */
 CELIX_FRAMEWORK_EXPORT celix_dependency_manager_info_t* celix_dependencyManager_createInfo(celix_dependency_manager_t *manager, long bndId);
 
@@ -155,6 +160,8 @@ CELIX_FRAMEWORK_EXPORT celix_dependency_manager_info_t* celix_dependencyManager_
  *
  * @param manager The dependency manager
  * @returns A Celix array of dependency manager infos (celix_dependency_manager_info_t*)
+ *
+ * @note When called from the Celix event loop thread, bundles that are currently in a state transition are omitted.
  */
 CELIX_FRAMEWORK_EXPORT celix_array_list_t * /*celix_dependency_manager_info_t* entries*/ celix_dependencyManager_createInfos(celix_dependency_manager_t *manager);
 
